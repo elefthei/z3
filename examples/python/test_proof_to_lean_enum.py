@@ -575,8 +575,8 @@ class TestEnumerationExport(unittest.TestCase):
 
     def test_other_datatypes_are_rejected(self):
         cases = {
-            "(declare-datatypes ((L 0)) (((nil) (cons (hd Int) (tl L)))))\n(declare-const x L)\n"
-            "(assert (not (= x nil)))\n(assert (= x nil))": "recursive datatypes are not supported",
+            # A recursive list moved to test_proof_to_lean_recursive.py
+            # (FORMERLY_REJECTED, list_nil_clash).
             "(declare-datatypes ((E 1)) ((par (T) ((e1) (e2)))))\n(declare-const x (E Int))\n"
             "(assert (= x (as e1 (E Int))))": "parametric datatypes are not supported",
             # SMT-LIB 2.5 lists the parameters first, without par.

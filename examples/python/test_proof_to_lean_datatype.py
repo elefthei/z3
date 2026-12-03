@@ -12,7 +12,8 @@
 # The fragment pinned here is non-recursive and non-parametric datatypes
 # whose fields are of sorts the UF fragments already support (Int, Real,
 # Bool, uninterpreted sorts, enumerations, and other such datatypes);
-# recursive and parametric datatypes stay explicitly rejected. Validation
+# parametric datatypes stay explicitly rejected (recursive ones:
+# test_proof_to_lean_recursive.py). Validation
 # without Lean, and end-to-end checks that need the z3 executable and the
 # pinned Lean toolchain.
 ############################################
@@ -188,14 +189,8 @@ FORMERLY_REJECTED = {
 
 # Still outside the fragment, each with the reason named.
 STILL_REJECTED = {
-    # Recursive datatypes need acyclicity (x = (cons 1 x) is unsat), which
-    # the encoding of the fields does not state.
-    "(declare-datatypes ((L 0)) (((nil) (cons (hd Int) (tl L)))))\n(declare-const x L)\n"
-    "(assert (= x (cons 1 x)))": "recursive datatypes are not supported",
-    # Mutual recursion is recursion too.
-    "(declare-datatypes ((Tree 0) (Forest 0)) (((leaf) (node (kids Forest))) ((none) (more (first Tree) "
-    "(rest Forest)))))\n(declare-const t Tree)\n(assert (= t (node (more t none))))":
-        "recursive datatypes are not supported",
+    # Recursive datatypes (a list, and mutually recursive trees and forests)
+    # moved to test_proof_to_lean_recursive.py's FORMERLY_REJECTED.
     "(declare-datatypes ((E 1)) ((par (T) ((e1 (val T)) (e2)))))\n(declare-const x (E Int))\n"
     "(assert (= x (e1 3)))": "parametric datatypes are not supported",
     # A field of a sort no fragment supports.
@@ -223,7 +218,7 @@ class TestDatatypeExport(unittest.TestCase):
                 _, found = proof_certificate.parse_assertions(source, z3.Context(), integer=True)
                 self.assertIn(found, ("qf_uf", "qf_uflia", "qf_uflra", "qf_uflira"))
 
-    def test_recursive_parametric_and_unsupported_field_datatypes_stay_rejected(self):
+    def test_parametric_and_unsupported_field_datatypes_stay_rejected(self):
         for source, message in STILL_REJECTED.items():
             with self.subTest(source=source):
                 with self.assertRaisesRegex(proof_certificate.ProofExportError, message):
