@@ -456,7 +456,7 @@ class TestIndexSortValidation(unittest.TestCase):
         with mock.patch.object(proof_to_lean, "is_enumeration_sort", lambda sort: sort.name() == "I"), \
                 mock.patch.object(proof_to_lean, "enumeration_constructors", lambda sort: []):
             with self.assertRaisesRegex(proof_to_lean.ReconstructionError,
-                                        "indexed by an enumeration are not supported: I$"):
+                                        "indexed by a datatype are not supported: I$"):
                 proof_to_lean.reconstruct(source, self.certificates["sets_next_to_a_sort"])
 
     def test_pinned_seeds_are_unsatisfiable(self):

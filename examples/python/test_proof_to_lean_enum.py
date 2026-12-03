@@ -674,7 +674,7 @@ class TestEnumerationExport(unittest.TestCase):
             _COLOR + "(declare-const a (Array Int Color))(declare-const b (Array Int Color))(assert (= a b))",
             ctx=context)
         terms = proof_clause_log._Terms(context, list(assertions))
-        self.assertEqual(terms.enumerations, {"Color"})
+        self.assertEqual(terms.datatypes, {"Color"})
         self.assertEqual(terms.build("blue").decl().kind(), z3.Z3_OP_DT_CONSTRUCTOR)
         self.assertEqual(str(terms.build([["_", "is", "red"], "blue"])), "is(red, blue)")
 
@@ -836,7 +836,7 @@ class TestEnumerationValidation(unittest.TestCase):
                     proof_to_lean.reconstruct(source, tampered)
         tampered = copy.deepcopy(certificate)
         next(d for d in tampered["declarations"] if d["kind"] == z3.Z3_OP_DT_IS)["domain"] = ["Bool"]
-        with self.assertRaisesRegex(proof_to_lean.ReconstructionError, "invalid enumeration recognizer"):
+        with self.assertRaisesRegex(proof_to_lean.ReconstructionError, "invalid datatype recognizer"):
             proof_to_lean.reconstruct(source, tampered)
 
     def test_a_constructor_cannot_change_its_sort(self):
@@ -885,7 +885,7 @@ class TestEnumerationValidation(unittest.TestCase):
                      if graph.decl(node).name == "th-lemma" and graph.decl(node).parameters == ("datatype",))
         proof_to_lean._check_th_lemma(graph, lemma)
         # The same lemma over an input whose sort is not an enumeration.
-        graph.enumerations.clear()
+        graph.datatypes.clear()
         with self.assertRaisesRegex(proof_to_lean.ReconstructionError, "not an enumeration equality"):
             proof_to_lean._check_th_lemma(graph, lemma)
 

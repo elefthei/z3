@@ -6069,6 +6069,61 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### Datatypes with fields through the clause log (2026-12-02)
+
+Records and tagged unions were rejected by the frontend ("only enumeration
+datatypes"), although Z3 refutes them at once and the clause log justifies
+them with `datatype`, `euf`, `farkas`, and `tseitin` hints. Non-recursive,
+non-parametric datatypes whose fields are Int, Real, Bool, uninterpreted
+sorts, or such datatypes are now sorts of the UF fragments, through the
+clause log only (the legacy core rejects every datatype, "through the
+clause log only"). The frontend's `datatype_closure` rejects a recursive
+datatype, mutual recursion included, with "recursive datatypes are not
+supported" (`(= x (cons 1 x))` is unsat by acyclicity, which nothing
+states), a field of another sort with "unsupported sort", and field updates
+explicitly; arrays of such datatypes stay rejected. Accessors are atoms of
+the linear forms, in the frontend as in the replay, whose structural keys
+name them; the replay reads a constructor's numerals by its domain and
+admits the log's `declare-datatypes` of the input's datatypes and of their
+fields'. In Lean the constructors with fields and the accessors are
+uninterpreted functions of the families of their result sorts (`funs`,
+`ifuns`, `rfuns`, `preds`), all of them whether the certificate names them
+or not (`_datatype_symbols`), so congruence, linear arithmetic, and the
+argument injections apply as they are. The `Interpretation` states, read
+from the input's declarations: `enum_cases_i` / `enum_fcases_j` for every
+constant and function (accessors included) of a datatype sort, now "equals
+one constructor applied to its own fields" (eta, `ctors k` for a nullary
+constructor); `dt_distinct_a_b`, two constructors of one datatype never
+build one value, from any argument lists; and `dt_select_a_i`, the accessor
+of field i reads back the argument of its constructor, for every value of
+the field's type (Int, Rat, Prop, `_m.U`) and, for a datatype field, every
+value that is one of its constructors'. A recognizer of a constructor with
+fields is its eta equation. Each field holds in a model extended by a value
+of its own for each constructor applied to arguments outside its fields'
+sorts (see `_datatype_fields`), so the theorem is not vacuous; the hint is
+never trusted: Python checks a `datatype` lemma's shape and grind proves it
+from those fields. The rewriter's `constructor_is_injective` (the input's
+`(= (mk a b) (mk c b))` assumed as `(= a c)`) needs no new step: the replay
+ties it by a rewrite and a cnf lemma, which Lean proves from `dt_select`.
+The reconstructor checks each constructor's name, sort, and domain and each
+accessor's name, datatype, and field sort against the input, and admits one
+declaration per constructor and accessor name (2026-12-03): a first version
+turned only the last of several declarations of `mk` into the Lean function
+and printed nodes of the others as the constant `_m.ctors k`, so a
+hand-made certificate of a satisfiable input checked in Lean (review of
+iteration 1). A second declaration is now a `ReconstructionError`, and the
+renderers refuse a constructor node with arguments or an accessor node that
+was not made a function, so a stale kind fails loudly. Tests:
+`test_proof_to_lean_datatype.py` (thirteen documented inputs and the two
+record cases formerly rejected by `test_proof_to_lean_enum.py`, all verified
+in Lean through the clause log; fragments; rejections; tampered
+constructors and accessors; duplicated constructor and accessor
+declarations, swapped declaration kinds, and a changed accessor range in
+`TestDatatypeTampering`). Not covered: recursive datatypes (acyclicity),
+field updates, arrays of records, and a bound on a `distinct` over more
+records than a finite record sort has values (the enumeration pigeonhole
+bound does not apply to them).
+
 ### Enumeration datatypes through the clause log (2026-11-06)
 
 Every `declare-datatype(s)` was rejected by the frontend. Enumerations

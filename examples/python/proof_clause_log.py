@@ -30,9 +30,9 @@ import z3
 from proof_certificate import (
     DagBuilder, ProofExportError, _ARITH_PREDICATES, _CNF_HINT, _COEFFICIENT_HINTS, _LITERAL_HINTS,
     _NO_PREPROCESSING, _TOKEN, _real_counterpart, array_leaf_sorts, bound_combination_refutes, constant_value,
-    expand_polynomial, integer_divisor, integer_tightened, is_array_sort, is_carrier_sort, is_enumeration_sort,
+    expand_polynomial, integer_divisor, integer_tightened, is_array_sort, is_carrier_sort, is_uninterpreted_sort,
     linear_combination_refutes, numeral_value, polynomial_refutation, RECOGNIZER_KINDS, SET_OPERATORS,
-    enumeration_constructors, map_parameters, require_subset,
+    datatype_closure, datatype_fields, enumeration_constructors, map_parameters, require_subset,
 )
 
 
@@ -389,9 +389,9 @@ class _Terms:
         self.hints = {}
         self.constants = {}
         self.functions = {}  # uninterpreted functions and predicates of the input, by name
-        self.sorts = set()   # names of the input's uninterpreted sorts and enumerations
-        self.enumerations = set()  # names of the input's enumerations
-        self.recognizers = {}  # the recognizer of each enumeration constructor, by the constructor's name
+        self.sorts = set()   # names of the input's uninterpreted sorts and datatypes
+        self.datatypes = set()  # names of the input's datatypes and of the datatypes of their fields
+        self.recognizers = {}  # the recognizer of each datatype constructor, by the constructor's name
         self.array_sorts = {}  # the input's array sorts, by z3py's rendering
         # Whether the log takes a default value over an index sort other than
         # Int and Real, which Lean's _default does not cover (_Replay.run).
@@ -437,15 +437,27 @@ class _Terms:
             pending.extend(expr.children())
 
     def _add_carrier(self, sort):
-        """Record an uninterpreted sort or enumeration of the input, with an enumeration's constructors."""
+        """Record an uninterpreted sort or datatype of the input, with a datatype's constructors and accessors."""
         self.sorts.add(sort.name())
-        if is_enumeration_sort(sort) and sort.name() not in self.enumerations:
-            # The log names every constructor of an enumeration, used by the
-            # input or not (the datatype solver's case splits).
-            self.enumerations.add(sort.name())
-            for index, constructor in enumerate(enumeration_constructors(sort)):
-                self.constants[str(constructor.name())] = constructor()
-                self.recognizers[str(constructor.name())] = sort.recognizer(index)
+        if sort.kind() != z3.Z3_DATATYPE_SORT or sort.name() in self.datatypes:
+            return
+        # The log names every constructor and accessor of a datatype and of
+        # the datatypes of its fields, used by the input or not (the datatype
+        # solver's case splits and eta), and the sorts of the fields.
+        for name, datatype in datatype_closure(sort).items():
+            self.sorts.add(name)
+            self.datatypes.add(name)
+            for index, (constructor, accessors) in enumerate(zip(enumeration_constructors(datatype),
+                                                                 datatype_fields(datatype))):
+                if accessors:
+                    self.functions[str(constructor.name())] = constructor
+                else:
+                    self.constants[str(constructor.name())] = constructor()
+                self.recognizers[str(constructor.name())] = datatype.recognizer(index)
+                for accessor in accessors:
+                    self.functions[str(accessor.name())] = accessor
+                    if is_uninterpreted_sort(accessor.range()):
+                        self.sorts.add(accessor.range().name())
 
     def _subtract(self, arguments):
         if len(arguments) == 2:
@@ -547,7 +559,7 @@ class _Terms:
             return result
         if (isinstance(head, list) and len(head) == 3 and head[:2] == ["_", "is"] and isinstance(head[2], str)
                 and _symbol(head[2]) in self.recognizers and len(sexpr) == 2):
-            # ((_ is c) t), the recognizer of an enumeration constructor.
+            # ((_ is c) t), the recognizer of a datatype constructor.
             try:
                 return self.recognizers[_symbol(head[2])](self.build(sexpr[1]))
             except z3.Z3Exception:
@@ -579,6 +591,13 @@ class _Terms:
             sorts = [False] * len(sorts)
         elif head == "ite":
             sorts = [None] + [integer] * (len(sorts) - 1)
+        elif (self.functions.get(_symbol(head)) is not None
+              and self.functions[_symbol(head)].kind() == z3.Z3_OP_DT_CONSTRUCTOR
+              and self.functions[_symbol(head)].arity() == len(sorts)):
+            # A constructor's numeral fields take the sorts of its domain.
+            constructor = self.functions[_symbol(head)]
+            sorts = [{z3.Z3_INT_SORT: True, z3.Z3_REAL_SORT: False}.get(constructor.domain(index).kind())
+                     for index in range(len(sorts))]
         arguments = [self.build(argument, sort) for argument, sort in zip(sexpr[1:], sorts)]
         count = len(arguments)
         function = self.functions.get(_symbol(head))
@@ -989,10 +1008,11 @@ def _linear(expr, terms=None, scale=Fraction(1)):
     An ite term is an opaque variable here, as in Z3's arithmetic solver: the
     clause log relates it to its branches through explicit gate clauses. So
     are an integer div, mod, or rem by a nonzero numeral, which the solver's
-    arith axioms relate to their operands, abs, a read of an array, and an
-    array's default value. So is a product of two or more nonconstant
-    factors, the term as it is written: Z3's simplex solver has one
-    variable for it, and its linear lemmas never use what a product is of
+    arith axioms relate to their operands, abs, a read of an array, an
+    array's default value, and a datatype's field read by its accessor. So
+    is a product of two or more nonconstant factors, the term as it is
+    written: Z3's simplex solver has one variable for it, and its linear
+    lemmas never use what a product is of
     ((* x y) and (* y x) are two atoms here; Z3's rewriter orders the
     factors before the solver sees them). The input has such products over
     Int only (proof_certificate._require_linear_arithmetic); the log may
@@ -1006,7 +1026,7 @@ def _linear(expr, terms=None, scale=Fraction(1)):
     if kind in (z3.Z3_OP_IDIV, z3.Z3_OP_MOD, z3.Z3_OP_REM):
         integer_divisor(expr)
     if kind in (z3.Z3_OP_UNINTERPRETED, z3.Z3_OP_ITE, z3.Z3_OP_IDIV, z3.Z3_OP_MOD, z3.Z3_OP_REM, z3.Z3_OP_ABS,
-                z3.Z3_OP_TO_INT, z3.Z3_OP_SELECT, z3.Z3_OP_ARRAY_EXT, z3.Z3_OP_ARRAY_DEFAULT):
+                z3.Z3_OP_TO_INT, z3.Z3_OP_SELECT, z3.Z3_OP_ARRAY_EXT, z3.Z3_OP_ARRAY_DEFAULT, z3.Z3_OP_DT_ACCESSOR):
         terms[expr.get_id()] = terms.get(expr.get_id(), Fraction(0)) + scale
         return terms, Fraction(0)
     constant = Fraction(0)
@@ -1464,13 +1484,14 @@ class _Normalizer:
         if kind == z3.Z3_OP_DISTINCT and z3.is_arith(expr.arg(0)) and expr.num_args() == 2:
             return self._atom(expr.arg(0) == expr.arg(1), not polarity)
         # Structural form: a numeral (as a function argument) is identified by
-        # its value, an uninterpreted symbol or an enumeration constructor by
-        # its name, a recognizer by its constructor's, a map by its function's
-        # signature, and a constant array by its sort.
+        # its value, an uninterpreted symbol or a datatype constructor or
+        # accessor by its name, a recognizer by its constructor's, a map by
+        # its function's signature, and a constant array by its sort.
         if kind in RECOGNIZER_KINDS:
             kind = z3.Z3_OP_DT_IS  # is-c and (_ is c) are one predicate
         positive = (kind, tuple(self._key(child, True) for child in expr.children()),
-                    str(expr.decl().name()) if kind in (z3.Z3_OP_UNINTERPRETED, z3.Z3_OP_DT_CONSTRUCTOR)
+                    str(expr.decl().name()) if kind in (z3.Z3_OP_UNINTERPRETED, z3.Z3_OP_DT_CONSTRUCTOR,
+                                                        z3.Z3_OP_DT_ACCESSOR)
                     else str(expr.decl().params()[0].name()) if kind == z3.Z3_OP_DT_IS
                     else str(numeral_value(expr)) if kind == z3.Z3_OP_ANUM
                     else _parameter_names(expr.decl()) if kind in (z3.Z3_OP_ARRAY_MAP, z3.Z3_OP_CONST_ARRAY)
@@ -2466,15 +2487,16 @@ class _Replay:
                                            % command[1])
             elif head == "declare-datatypes":
                 # (declare-datatypes ((S 0) ...) (constructors ...)): only the
-                # input's enumerations, whose constructors _Terms already knows.
+                # input's datatypes and those of their fields, whose
+                # constructors and accessors _Terms already knows.
                 if (len(command) != 3 or not isinstance(command[1], list)
                         or any(not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[0], str)
                                or entry[1] != "0" for entry in command[1])):
                     raise ProofExportError("malformed datatype declaration in the clause log")
                 for entry in command[1]:
-                    if _symbol(entry[0]) not in terms.enumerations:
-                        raise ProofExportError("the clause log declares a datatype that is not an enumeration "
-                                               "of the input: %s" % entry[0])
+                    if _symbol(entry[0]) not in terms.datatypes:
+                        raise ProofExportError("the clause log declares a datatype absent from the input: %s"
+                                               % entry[0])
             elif head == "define-const":
                 if len(command) != 4 or not isinstance(command[1], str) or not isinstance(command[2], (str, list)):
                     raise ProofExportError("malformed definition in the clause log")

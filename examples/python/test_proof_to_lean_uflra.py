@@ -631,7 +631,7 @@ class TestMixedValidation(unittest.TestCase):
         nodes = tuple(proof_to_lean._Node(index, arguments) for index, arguments in
                       enumerate([(), (), (0,), (0, 1)]))
         graph = proof_to_lean._Graph(declarations, nodes, (), 0, sorts=("Color", "U"),
-                                     enumerations={"Color": ("red", "green")})
+                                     datatypes={"Color": ("red", "green")})
         context, memo = z3.Context(), {}
         expression = proof_to_lean._theory_expression(graph, 2, context, {}, memo)
         self.assertEqual(str(expression), "f2(u0)")

@@ -198,8 +198,17 @@ so are arrays whose element sort is an enumeration, (Array I Color) over the
 index sorts above: their constants, functions into and over them, store,
 ite, select, equality, and extensionality, and over Int or Real indices
 constant arrays of an enumeration and the default values of arrays built
-from them by store and ite. Any other datatype, an array indexed by an
-enumeration, an array of an enumeration nested in another array (as its
+from them by store and ite. Datatypes whose constructors take fields
+(records and tagged unions; not recursive, not parametric, with fields of
+sort Int, Real, Bool, an uninterpreted sort, or such a datatype) count as
+uninterpreted sorts too: constants, functions, predicates, and ite over
+them, their constructors, accessors (atoms of the linear forms over Int and
+Real fields), and recognizers ((_ is c) t is t equal to c applied to the
+fields of t, read by c's accessors) are accepted, through the clause log
+only. A recursive datatype ("recursive datatypes are not supported"), a
+field of another sort, a field update, an array of such a datatype, an
+array indexed by an enumeration, an array of an enumeration nested in
+another array (as its
 rows or indices), maps of arrays of an enumeration and the default value of
 an array constant or application of one, and a distinct with more arguments than its
 enumeration has constructors (with proofs Z3 refutes it by an exponential
@@ -1373,11 +1382,24 @@ Without arrays, the facts of applications are stated over their arguments'
 definitions and reverted around the lemma's unfold, like the ite gates. The
 reconstructor checks every constructor and recognizer of the certificate
 against the input's enumeration of that sort and tells constructors apart by
-name. An array of an enumeration, (Array I Color), has a field per array
-constant (enum_acases_i, over every index of the Lean index type) and per
-function into such arrays (enum_afcases_j, over every argument list and
-index): each of its reads is a constructor. A model is still an instance, its
-arrays extended by a constructor outside the index sort (as in the array
+name. A datatype whose constructors take fields joins _m.U the same way;
+its constructors with fields and its accessors are uninterpreted functions
+of the families of their result sorts (_m.funs, _m.ifuns, _m.rfuns,
+_m.preds), all of them whether the proof names them or not, so a recognizer
+(_ is c) t is t = c (a1 t) ... (an t). enum_cases_i and enum_fcases_j then
+state that a value equals one constructor applied to its own fields (eta),
+for accessors into a datatype too, dt_distinct_a_b that two constructors of
+one datatype never build one value, and dt_select_a_i that an accessor reads
+back its constructor's argument (for an argument of a datatype sort, one of
+its constructors' values). A model is an instance once _m.U also holds a
+value of its own for each constructor applied to arguments outside its
+fields' sorts (_datatype_fields); a recursive datatype would need
+acyclicity besides, and is rejected. An array of an enumeration,
+(Array I Color), has a field per array constant (enum_acases_i, over
+every index of the Lean index type) and per function into such arrays
+(enum_afcases_j, over every argument list and index): each of its reads is
+a constructor. A model is still an instance, its arrays extended by a
+constructor outside the index sort (as in the array
 embedding below). A read of a store or of an ite over arrays is a
 constructor by the cases of what it may evaluate to (the theorems
 _cases_store and _cases_ite); each lemma that reaches a read gets that proof,
@@ -1851,7 +1873,8 @@ test_proof_to_lean_lira.py the qf_lira slice, and
 test_proof_to_lean_uflira.py the qf_uflira slice, and
 test_proof_to_lean_array.py arrays (QF_AX, QF_ALIA, QF_AUFLIA, constant
 arrays), test_proof_to_lean_enum.py enumeration datatypes and arrays
-of them, test_proof_to_lean_nonlinear.py products of Int terms,
+of them, test_proof_to_lean_datatype.py datatypes with fields,
+test_proof_to_lean_nonlinear.py products of Int terms,
 test_proof_to_lean_nla.py the lemmas of the nonlinear solver, and
 test_proof_to_lean_sign_split.py the rewriter's sign splits end to end;
 all need the z3
