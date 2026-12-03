@@ -577,11 +577,8 @@ class TestEnumerationExport(unittest.TestCase):
         cases = {
             # A recursive list moved to test_proof_to_lean_recursive.py
             # (FORMERLY_REJECTED, list_nil_clash).
-            "(declare-datatypes ((E 1)) ((par (T) ((e1) (e2)))))\n(declare-const x (E Int))\n"
-            "(assert (= x (as e1 (E Int))))": "parametric datatypes are not supported",
-            # SMT-LIB 2.5 lists the parameters first, without par.
-            "(declare-datatypes (T) ((E A B)))\n(declare-const x (E Int))\n"
-            "(assert (= x (as B (E Int))))": "parametric datatypes are not supported",
+            # Parametric datatypes moved to test_proof_to_lean_parametric.py
+            # (FORMERLY_REJECTED: parametric_enumeration, parameters_first).
             # Records and other non-recursive datatypes with fields are
             # accepted (test_proof_to_lean_datatype.py, FORMERLY_REJECTED).
             # Arrays indexed by an enumeration (extensionality would have to

@@ -155,8 +155,8 @@ FRAGMENTS = {
 
 # Still outside the fragment, with the reason named.
 STILL_REJECTED = {
-    "(declare-datatypes ((L 1)) ((par (T) ((nil) (cons (hd T) (tl (L T)))))))\n(declare-const x (L Int))\n"
-    "(assert (= x (cons 1 x)))": "parametric datatypes are not supported",
+    # Parametric datatypes moved to test_proof_to_lean_parametric.py's
+    # FORMERLY_REJECTED (parametric_list).
     _LIST + "(declare-const x IntList)\n(assert (= x ((_ update-field hd) x 3)))":
         "datatype field updates are not supported",
 }
@@ -257,7 +257,7 @@ class TestRecursiveDatatypeExport(unittest.TestCase):
                 _, found = proof_certificate.parse_assertions(source, z3.Context(), integer=True)
                 self.assertIn(found, ("qf_uf", "qf_uflia", "qf_uflra", "qf_uflira"))
 
-    def test_parametric_datatypes_and_field_updates_stay_rejected(self):
+    def test_field_updates_stay_rejected(self):
         for source, message in STILL_REJECTED.items():
             with self.subTest(source=source):
                 with self.assertRaisesRegex(proof_certificate.ProofExportError, message):

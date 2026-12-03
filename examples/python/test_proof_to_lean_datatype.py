@@ -12,8 +12,8 @@
 # The fragment pinned here is non-recursive and non-parametric datatypes
 # whose fields are of sorts the UF fragments already support (Int, Real,
 # Bool, uninterpreted sorts, enumerations, and other such datatypes);
-# parametric datatypes stay explicitly rejected (recursive ones:
-# test_proof_to_lean_recursive.py). Validation
+# recursive ones are tested in test_proof_to_lean_recursive.py, parametric
+# ones in test_proof_to_lean_parametric.py. Validation
 # without Lean, and end-to-end checks that need the z3 executable and the
 # pinned Lean toolchain.
 ############################################
@@ -191,8 +191,8 @@ FORMERLY_REJECTED = {
 STILL_REJECTED = {
     # Recursive datatypes (a list, and mutually recursive trees and forests)
     # moved to test_proof_to_lean_recursive.py's FORMERLY_REJECTED.
-    "(declare-datatypes ((E 1)) ((par (T) ((e1 (val T)) (e2)))))\n(declare-const x (E Int))\n"
-    "(assert (= x (e1 3)))": "parametric datatypes are not supported",
+    # Parametric datatypes moved to test_proof_to_lean_parametric.py's
+    # FORMERLY_REJECTED (parametric_record).
     # A field of a sort no fragment supports.
     "(declare-datatype B ((b (bits (_ BitVec 4)))))\n(declare-const x B)\n"
     "(assert (= (bits x) #x1))": "unsupported sort",
@@ -218,7 +218,7 @@ class TestDatatypeExport(unittest.TestCase):
                 _, found = proof_certificate.parse_assertions(source, z3.Context(), integer=True)
                 self.assertIn(found, ("qf_uf", "qf_uflia", "qf_uflra", "qf_uflira"))
 
-    def test_parametric_and_unsupported_field_datatypes_stay_rejected(self):
+    def test_unsupported_field_datatypes_stay_rejected(self):
         for source, message in STILL_REJECTED.items():
             with self.subTest(source=source):
                 with self.assertRaisesRegex(proof_certificate.ProofExportError, message):
