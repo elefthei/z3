@@ -1,0 +1,344 @@
+############################################
+# Copyright (c) 2026 Microsoft Corporation
+#
+# Tests for datatypes with fields (declare-datatype(s) whose constructors
+# take arguments: records, tagged unions, and finite products of
+# enumerations) in the Lean reconstruction, certified through the sat.smt
+# clause log. Enumerations (nullary constructors only) are certified since
+# 2026-11-06 (test_proof_to_lean_enum.py); every other datatype is still
+# rejected by the frontend ("only enumeration datatypes"), although Z3 solves
+# these inputs instantly and its clause log justifies every step with the
+# datatype solver's `datatype` hints next to euf, farkas and tseitin ones.
+# The fragment pinned here is non-recursive and non-parametric datatypes
+# whose fields are of sorts the UF fragments already support (Int, Real,
+# Bool, uninterpreted sorts, enumerations, and other such datatypes);
+# recursive and parametric datatypes stay explicitly rejected. Validation
+# without Lean, and end-to-end checks that need the z3 executable and the
+# pinned Lean toolchain.
+############################################
+import copy
+from pathlib import Path
+import sys
+import unittest
+
+import z3
+
+_EXAMPLES = Path(__file__).resolve().parent
+sys.path.insert(0, str(_EXAMPLES))
+import proof_certificate
+import lean_test_support
+import proof_to_lean
+from test_proof_to_lean_lia import _STANDARD_AXIOMS, _hints, _z3_available
+
+_PAIR = "(declare-datatypes ((Pair 0)) (((mk (fst Int) (snd Int)))))\n"
+_SHAPE = "(declare-datatypes ((Shape 0)) (((circle (radius Int)) (square (side Int)) (empty))))\n"
+_COLOR = "(declare-datatypes ((Color 0)) (((red) (green) (blue))))\n"
+
+# Documented inputs, all unsat. Each refutation needs what a datatype with
+# fields is: its accessors read back a constructor's arguments, its
+# constructors are injective and pairwise distinct, and every value is one
+# constructor applied to its fields.
+DATATYPE_INPUTS = {
+    # Equal records have equal fields (congruence through an accessor; the
+    # clause log adds the datatype solver's p = (mk (fst p) (snd p))).
+    "equal_records_have_equal_fields": _PAIR + """(declare-const p Pair)
+(declare-const q Pair)
+(assert (= p q))
+(assert (not (= (fst p) (fst q))))
+(check-sat)
+""",
+    # Records with equal fields are equal (a single constructor: every value
+    # is the constructor applied to its fields), over an uninterpreted sort.
+    "records_with_equal_fields_are_equal": """(declare-sort U 0)
+(declare-datatypes ((Box 0)) (((box (left U) (right U)))))
+(declare-const p Box)
+(declare-const q Box)
+(assert (= (left p) (left q)))
+(assert (= (right p) (right q)))
+(assert (not (= p q)))
+(check-sat)
+""",
+    # Injectivity of a constructor, which Z3's rewriter applies before the
+    # search: the clause log assumes (= a c) for the input's
+    # (= (mk a b) (mk c b)), so the certificate must link the two.
+    "constructor_is_injective": _PAIR + """(declare-const a Int)
+(declare-const b Int)
+(declare-const c Int)
+(assert (= (mk a b) (mk c b)))
+(assert (not (= a c)))
+(check-sat)
+""",
+    # Two constructors with fields never build the same value.
+    "constructors_differ": _SHAPE + """(declare-const x Shape)
+(declare-const r Int)
+(declare-const s Int)
+(assert (= x (circle r)))
+(assert (= x (square s)))
+(check-sat)
+""",
+    # Every value is built by one of the constructors (recognizers, and a
+    # nullary constructor next to ones with fields).
+    "every_value_has_a_constructor": _SHAPE + """(declare-const x Shape)
+(assert (not ((_ is circle) x)))
+(assert (not ((_ is square) x)))
+(assert (not (= x empty)))
+(check-sat)
+""",
+    # A recognized value is its constructor applied to its accessor.
+    "recognizer_and_accessor": _SHAPE + """(declare-const x Shape)
+(assert ((_ is circle) x))
+(assert (= (radius x) 2))
+(assert (not (= x (circle 2))))
+(check-sat)
+""",
+    # A field of an enumeration sort.
+    "enumeration_field": _COLOR + """(declare-datatypes ((Pixel 0)) (((pixel (color Color) (bright Int)))))
+(declare-const p Pixel)
+(declare-const k Int)
+(assert (= p (pixel green k)))
+(assert (or (= (color p) red) (= (color p) blue)))
+(check-sat)
+""",
+    # Linear arithmetic over the fields of a record (the shape of the
+    # rationals SBV declares, z3test regressions/smt2/10220.smt2, without its
+    # products).
+    "linear_rational_record": """(declare-datatype Rat ((rat (num Int) (den Int))))
+(declare-const s Rat)
+(declare-const x Int)
+(assert (< 0 (den s)))
+(assert (= s (rat 3 x)))
+(assert (< x 1))
+(check-sat)
+""",
+    # Real fields and a Farkas combination through accessors.
+    "real_fields": """(declare-datatype Point ((point (px Real) (py Real))))
+(declare-const u Point)
+(declare-const v Point)
+(assert (= v (point (+ (px u) 1.0) (py u))))
+(assert (<= (px v) (px u)))
+(check-sat)
+""",
+    # A Bool field next to an Int field.
+    "bool_and_int_fields": """(declare-datatype Flags ((flags (ready Bool) (count Int))))
+(declare-const s Flags)
+(declare-const t Flags)
+(assert (ready s))
+(assert (= t (flags (not (ready s)) (+ (count s) 1))))
+(assert (or (ready t) (< (count t) (count s))))
+(check-sat)
+""",
+    # A function into a record sort.
+    "function_into_records": """(declare-sort U 0)
+(declare-datatypes ((Pair 0)) (((mk (fst Int) (snd Int)))))
+(declare-fun f (U) Pair)
+(declare-const a U)
+(declare-const b U)
+(assert (= a b))
+(assert (= (fst (f a)) 1))
+(assert (= (fst (f b)) 2))
+(check-sat)
+""",
+    # An ite over records, read through accessors.
+    "record_ite": _PAIR + """(declare-const c Bool)
+(declare-const p Pair)
+(assert (= p (ite c (mk 1 2) (mk 3 4))))
+(assert (> (fst p) (snd p)))
+(check-sat)
+""",
+    # A record of two enumeration fields has four values, so five pairwise
+    # distinct records do not exist (case splits over the fields).
+    "finite_record_pigeonhole": """(declare-datatype Bit ((zero) (one)))
+(declare-datatype Two ((two (hi Bit) (lo Bit))))
+(declare-const a Two)
+(declare-const b Two)
+(declare-const c Two)
+(declare-const d Two)
+(declare-const e Two)
+(assert (distinct a b c d e))
+(check-sat)
+""",
+}
+
+# The fragment of each input whose terms settle it: datatypes with fields
+# are sorts of the UF fragments, as enumerations are, and their Int and
+# Real fields bring the arithmetic of the fields' sorts.
+FRAGMENTS = {
+    "records_with_equal_fields_are_equal": "qf_uf",
+    "finite_record_pigeonhole": "qf_uf",
+    "equal_records_have_equal_fields": "qf_uflia",
+    "constructors_differ": "qf_uflia",
+    "linear_rational_record": "qf_uflia",
+    "enumeration_field": "qf_uflia",
+    "real_fields": "qf_uflra",
+}
+
+# Moved here from test_proof_to_lean_enum.py's test_other_datatypes_are_rejected,
+# where they were rejected: a recognizer of a record over Int, and a record
+# with an enumeration field. Both are now part of the fragment.
+FORMERLY_REJECTED = {
+    "pair_recognizer": "(declare-datatypes ((P 0)) (((pair (fst Int) (snd Int)))))\n(declare-const x P)\n"
+                       "(assert (not ((_ is pair) x)))\n(check-sat)\n",
+    "enumeration_record": _COLOR + "(declare-datatypes ((P 0)) (((mk (fst Color)))))\n(declare-const p P)\n"
+                          "(assert (= (fst p) red))\n(assert (= (fst p) green))\n(check-sat)\n",
+}
+
+# Still outside the fragment, each with the reason named.
+STILL_REJECTED = {
+    # Recursive datatypes need acyclicity (x = (cons 1 x) is unsat), which
+    # the encoding of the fields does not state.
+    "(declare-datatypes ((L 0)) (((nil) (cons (hd Int) (tl L)))))\n(declare-const x L)\n"
+    "(assert (= x (cons 1 x)))": "recursive datatypes are not supported",
+    # Mutual recursion is recursion too.
+    "(declare-datatypes ((Tree 0) (Forest 0)) (((leaf) (node (kids Forest))) ((none) (more (first Tree) "
+    "(rest Forest)))))\n(declare-const t Tree)\n(assert (= t (node (more t none))))":
+        "recursive datatypes are not supported",
+    "(declare-datatypes ((E 1)) ((par (T) ((e1 (val T)) (e2)))))\n(declare-const x (E Int))\n"
+    "(assert (= x (e1 3)))": "parametric datatypes are not supported",
+    # A field of a sort no fragment supports.
+    "(declare-datatype B ((b (bits (_ BitVec 4)))))\n(declare-const x B)\n"
+    "(assert (= (bits x) #x1))": "unsupported sort",
+}
+
+
+def _statement(text):
+    return text.split("theorem unsat", 1)[1].split(": False :=", 1)[0]
+
+
+class TestDatatypeExport(unittest.TestCase):
+    """The frontend and its classification, without Lean."""
+
+    def test_datatypes_with_fields_are_sorts_of_the_uf_fragments(self):
+        for name, fragment in FRAGMENTS.items():
+            with self.subTest(name=name):
+                _, found = proof_certificate.parse_assertions(DATATYPE_INPUTS[name], z3.Context(), integer=True)
+                self.assertEqual(found, fragment)
+
+    def test_every_documented_input_is_accepted_by_the_frontend(self):
+        for name, source in dict(DATATYPE_INPUTS, **FORMERLY_REJECTED).items():
+            with self.subTest(name=name):
+                _, found = proof_certificate.parse_assertions(source, z3.Context(), integer=True)
+                self.assertIn(found, ("qf_uf", "qf_uflia", "qf_uflra", "qf_uflira"))
+
+    def test_recursive_parametric_and_unsupported_field_datatypes_stay_rejected(self):
+        for source, message in STILL_REJECTED.items():
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(proof_certificate.ProofExportError, message):
+                    proof_certificate.parse_assertions(source + "\n(check-sat)\n", z3.Context(), integer=True)
+
+    def test_the_legacy_core_rejects_datatypes_with_fields_explicitly(self):
+        # As for enumerations: the legacy proof object's datatype steps are
+        # not encoded, so only the clause log certifies these inputs.
+        for name in ("constructors_differ", "records_with_equal_fields_are_equal"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(proof_certificate.ProofExportError, "through the clause log only"):
+                    proof_certificate.export_certificate(DATATYPE_INPUTS[name])
+
+
+class TestDatatypeValidation(unittest.TestCase):
+    """The reconstructor's checks of the certificate against the input, without Lean."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not _z3_available():
+            raise unittest.SkipTest("the z3 executable is required for the clause log")
+
+    def test_clause_log_certificates_carry_datatype_hints(self):
+        # The refutations rest on the datatype solver: its hints are kept,
+        # not dropped or turned into trusted steps.
+        for name in ("constructors_differ", "every_value_has_a_constructor", "records_with_equal_fields_are_equal"):
+            with self.subTest(name=name):
+                certificate = proof_certificate.export_clause_log_certificate(DATATYPE_INPUTS[name])
+                self.assertIn("datatype", _hints(certificate))
+
+    def test_constructor_signatures_are_checked_against_the_input(self):
+        # A constructor whose fields change sort is not the input's.
+        source = DATATYPE_INPUTS["constructors_differ"]
+        certificate = proof_certificate.export_clause_log_certificate(source)
+        constructors = [d for d in certificate["declarations"]
+                        if d["kind"] == z3.Z3_OP_DT_CONSTRUCTOR and d["name"] == "circle"]
+        self.assertTrue(constructors)
+        tampered = copy.deepcopy(certificate)
+        for declaration in tampered["declarations"]:
+            if declaration["kind"] == z3.Z3_OP_DT_CONSTRUCTOR and declaration["name"] == "circle":
+                declaration["domain"] = ["Real"]
+        with self.assertRaises(proof_to_lean.ReconstructionError):
+            proof_to_lean.reconstruct(source, tampered)
+
+    def test_accessors_are_checked_against_the_input(self):
+        # Reading the other field of the record changes an assertion.
+        source = DATATYPE_INPUTS["equal_records_have_equal_fields"]
+        certificate = proof_certificate.export_clause_log_certificate(source)
+        accessors = [d for d in certificate["declarations"] if d["kind"] == z3.Z3_OP_DT_ACCESSOR]
+        self.assertIn("fst", {d["name"] for d in accessors})
+        tampered = copy.deepcopy(certificate)
+        for declaration in tampered["declarations"]:
+            if declaration["kind"] == z3.Z3_OP_DT_ACCESSOR and declaration["name"] == "fst":
+                declaration["name"] = "nosuchfield"
+        with self.assertRaises(proof_to_lean.ReconstructionError):
+            proof_to_lean.reconstruct(source, tampered)
+
+
+def _check_in_lean(test, source, certificate=None):
+    """Export through the clause log, reconstruct, and kernel-check once; return the certificate."""
+    if certificate is None:
+        certificate = proof_certificate.export_clause_log_certificate(source)
+    text, report = lean_test_support.check(test, source, certificate)
+    test.assertEqual(_statement(text).count("    (_h"), len(certificate["assertions"]))
+    test.assertNotIn("sorry", text)
+    test.assertTrue(_STANDARD_AXIOMS in report or "does not depend on any axioms" in report, report)
+    return certificate
+
+
+class TestDatatypeLeanIntegration(unittest.TestCase):
+    """End-to-end through the clause log: certificate, Lean reconstruction, kernel check."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not _z3_available():
+            raise unittest.SkipTest("the z3 executable is required for the clause log")
+
+    def _verify_all(self, inputs):
+        certificates = {}
+        for name, source in inputs.items():
+            with self.subTest(name=name, stage="export"):
+                certificates[name] = proof_certificate.export_clause_log_certificate(source)
+        lean_test_support.prefetch((inputs[name], certificate) for name, certificate in certificates.items())
+        hints = set()
+        for name, certificate in certificates.items():
+            with self.subTest(name=name, stage="lean"):
+                hints |= _hints(_check_in_lean(self, inputs[name], certificate=certificate))
+        return certificates, hints
+
+    def test_documented_inputs_verify(self):
+        certificates, hints = self._verify_all(DATATYPE_INPUTS)
+        self.assertEqual(set(certificates), set(DATATYPE_INPUTS))
+        self.assertIn("datatype", hints)
+
+    def test_formerly_rejected_inputs_verify(self):
+        certificates, _ = self._verify_all(FORMERLY_REJECTED)
+        self.assertEqual(set(certificates), set(FORMERLY_REJECTED))
+
+    def test_cli_publishes_a_checked_record_proof(self):
+        # The documented command line: proof_certificate.py picks the clause
+        # log for a datatype input and proof_to_lean.py publishes the file
+        # only after Lean accepted it.
+        import subprocess
+        import tempfile
+        source = DATATYPE_INPUTS["linear_rational_record"]
+        with tempfile.TemporaryDirectory() as directory:
+            smt2 = Path(directory) / "rational.smt2"
+            smt2.write_text(source)
+            exported = subprocess.run([sys.executable, str(_EXAMPLES / "proof_certificate.py"), str(smt2)],
+                                      capture_output=True, text=True)
+            self.assertEqual(exported.returncode, 0, exported.stderr)
+            bundle = Path(directory) / "rational.json"
+            bundle.write_text(exported.stdout)
+            lean = Path(directory) / "rational.lean"
+            checked = subprocess.run([sys.executable, str(_EXAMPLES / "proof_to_lean.py"), str(smt2), str(bundle),
+                                      "-o", str(lean)], capture_output=True, text=True)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertTrue(lean.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
