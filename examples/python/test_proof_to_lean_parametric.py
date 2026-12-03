@@ -105,8 +105,8 @@ FRAGMENTS = {
 STILL_REJECTED = {
     # An instance at a sort no fragment supports.
     _OPTION + "(declare-const o (Option (_ BitVec 4)))\n(assert (= o (some #x1)))": "unsupported sort",
-    _OPTION + "(declare-const o (Option Int))\n(assert (= o ((_ update-field val) o 3)))":
-        "datatype field updates are not supported",
+    # Field updates moved to test_proof_to_lean_update_field.py's
+    # FORMERLY_REJECTED (parametric_update).
 }
 
 
@@ -125,7 +125,7 @@ class TestParametricExport(unittest.TestCase):
                 _, found = proof_certificate.parse_assertions(source, z3.Context(), integer=True)
                 self.assertIn(found, ("qf_uf", "qf_uflia", "qf_uflra", "qf_uflira"))
 
-    def test_unsupported_instances_and_field_updates_stay_rejected(self):
+    def test_unsupported_instances_stay_rejected(self):
         for source, message in STILL_REJECTED.items():
             with self.subTest(source=source):
                 with self.assertRaisesRegex(proof_certificate.ProofExportError, message):

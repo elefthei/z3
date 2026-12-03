@@ -157,8 +157,10 @@ FRAGMENTS = {
 STILL_REJECTED = {
     # Parametric datatypes moved to test_proof_to_lean_parametric.py's
     # FORMERLY_REJECTED (parametric_list).
-    _LIST + "(declare-const x IntList)\n(assert (= x ((_ update-field hd) x 3)))":
-        "datatype field updates are not supported",
+    # Field updates moved to test_proof_to_lean_update_field.py's
+    # FORMERLY_REJECTED (recursive_update).
+    # Arrays of a recursive datatype.
+    _LIST + "(declare-const a (Array Int IntList))\n(assert (= (select a 0) nil))": "unsupported sort",
 }
 
 
@@ -257,7 +259,7 @@ class TestRecursiveDatatypeExport(unittest.TestCase):
                 _, found = proof_certificate.parse_assertions(source, z3.Context(), integer=True)
                 self.assertIn(found, ("qf_uf", "qf_uflia", "qf_uflra", "qf_uflira"))
 
-    def test_field_updates_stay_rejected(self):
+    def test_arrays_of_recursive_datatypes_stay_rejected(self):
         for source, message in STILL_REJECTED.items():
             with self.subTest(source=source):
                 with self.assertRaisesRegex(proof_certificate.ProofExportError, message):
