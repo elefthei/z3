@@ -10,9 +10,10 @@ import { recoveryWorkspace, type RecoveryWorkspace } from './recovery-tools.ts';
 import { nextRecovery, prepareRecovery, verifyRecovery, type RecoveryResult } from './recovery-verify.ts';
 import { current, evidenceBytes, isPrivateCampaign, ownedDirectory, saveEvidence } from './state.ts';
 import type { ProofTask } from './target.ts';
+import type { BuildFailure } from './factory-cards.ts';
 
 export type RepairRound = ProofRound & {start():Promise<ProofTask|null>};
-type Base = {before:Analysis;out:string};
+type Base = {before:Analysis;out:string;failure?:BuildFailure};
 type Last = {r:Recovery;result:RecoveryResult;seal:string;diagnostic:string};
 type Chain = {initial:Recovery;task:ProofTask;attempts:number;rejected:Set<string>;last?:Last;unsettled:boolean};
 type Control = {base:Base;analysisHash:string;parent:Parent;chain?:Chain};
@@ -58,14 +59,15 @@ export async function startBaseline(rt:CampaignRuntime):Promise<Base> {
   check(before.sha===t.P && before.tree===tree && before.evaluator===evaluator && before.buildOk===built && sameParent(rt.parent,t),'Wrong private control build');
   if(built)check(prCandidateFailure(before)===null && before.evidenceSha256===digest(evidenceBytes(join(out,'evidence.json'))),'Private control did not pass the strict 242-case gate');
   else check(before.tested===0 && !before.ciPass && before.evidenceSha256===digest(evidenceBytes(join(out,'failed-build.json'))),'Unattributable failed private control');
-  const base={before,out},hash=analysisHash(before);
+  const failure=built?undefined:await diagnose({before,out},t.M).then(({file,line,name,diagnostic})=>({file,line,name,diagnostic}));
+  const base={before,out,failure},hash=analysisHash(before);
   if(built)put(join(root,'complete.json'),{name:basename(out),digest:hash});
   controls.set(rt,{base,analysisHash:hash,parent:t});return base;
 }
 
 async function diagnose(base:Base,upstream:string) {
   const {sha,tree,evaluator,evidenceSha256}=base.before;
-  const red=await failedBuildEvidence(base.out,sha,tree,upstream,evaluator,true);
+  const red=await failedBuildEvidence(base.out,sha,tree,upstream,evaluator,true,true);
   check(red && digest(red.inventory)===evidenceSha256 && evidenceBytes(join(base.out,'failed-build.json')).equals(Buffer.from(red.inventory)),'Changed or unattributable inherited proof failure');
   return proofDiagnostic(red.log,n=>{check('fstar/'+n===red.file,'Ambiguous failed module');return red.source;});
 }
@@ -140,6 +142,11 @@ export async function openRepairRound(rt:CampaignRuntime,iteration:number,base:B
       return admit();
     },
     grant:()=>phase==='author' && live()?active:undefined,
+    summary(){
+      const {file,line,name,diagnostic}=chain.initial,last=chain.last;
+      return {kind:'repair',file,line,name,diagnostic,attempt:chain.attempts,
+        last:last&&{status:last.result.status,reason:last.result.reason,diagnostic:last.diagnostic}};
+    },
     close(){active=undefined;phase='closed';},
     async assess(value){
       check(phase==='author' && active,'Stale ProofAuthor settlement');

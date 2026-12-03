@@ -88,17 +88,17 @@ def main():
     (repo/'.git/info').mkdir(exist_ok=True)
     (repo/'.git/info/exclude').write_text('/.factory-source\n')
     git('config','user.name','Private proof factory');git('config','user.email','proof@localhost');git('config','push.default','nothing')
-    for url,branch,ref in [('https://github.com/Z3Prover/z3.git','master','official-master'),('https://github.com/elefthei/z3.git','feat/fstar-proofs-junco','fork-input')]:
-        git('fetch','-q','--no-tags','--no-recurse-submodules',url,f'refs/heads/{branch}:refs/heads/{ref}')
-    H,M=git('rev-parse','fork-input'),git('rev-parse','official-master')
-    git('switch','--no-track','-C','proof-run',H);git('rebase','--no-autostash','--no-update-refs',M)
-    P=git('rev-parse','HEAD');git('merge-base','--is-ancestor',M,P)
+    branch = 'feat/fstar-independent-proof-checker'
+    git('fetch','-q','--no-tags','--no-recurse-submodules','https://github.com/Z3Prover/z3.git',f'refs/heads/{branch}:refs/heads/official-branch')
+    # The branch tip is the reviewed upstream, the input and the parent: no fork, no rebase.
+    M = H = P = git('rev-parse','official-branch')
+    git('switch','--no-track','-C','proof-run',M)
     require(not git('remote') and not git('status','--porcelain','--untracked-files=all'),'source not private and clean')
     git('update-ref',f'refs/pulse/parents/{H}/{M}',P,'')
     os.environ.update(Z3_PULSE_LOOP_REPO=str(repo),Z3_PULSE_LOOP_STATE=str(ROOT/'state'),Z3_PULSE_LOOP_BASE=P,
                       PULSE_PARENT=json.dumps(dict(H=H,M=M,P=P)),BTRFS_ROOT=str(ROOT/'worker'),TMPDIR=str(ROOT/'tmp'))
     bun=shutil.which('bun');require(bun,'missing Bun')
-    print(f'Fresh private run: {P} rebased on {M}; no old proof, SQLite or checker cache reused',flush=True)
+    print(f'Fresh private run at {P} ({branch}); no old proof, SQLite or checker cache reused',flush=True)
     os.execv(bun,[bun,'run',str(WORKFLOW/'continuous.ts')])
 
 if __name__ == '__main__':

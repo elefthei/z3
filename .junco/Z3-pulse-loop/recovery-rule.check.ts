@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { checkRuleEdit, reviewedHooks, RULE_REFERENCE as M } from './rule-edit.ts';
+import { checkRuleEdit, reviewedHooks, reviewedHooksAt, RULE_REFERENCE as M } from './rule-edit.ts';
 import { paths } from './state.ts';
 
 // The environment selects a read-only object store *only for this offline fixture*.
@@ -89,5 +89,27 @@ export async function checkRecoveryRule(tc:{exe:string;z3:string;version:string}
     const caller='fstar/Z3UnifiedProof.fst',orig=await readFile(join(repo,caller),'utf8');
     const bad=orig.replace('boolean_search a b ||','false ||');assert.notEqual(bad,orig);await writeFile(join(repo,caller),bad);git(repo,'add','--',caller);
     assert.ok(!(await reviewedHooks(p,git(repo,'write-tree').trim())).some(x=>x.hook==='Z3BooleanRewrite.boolean_search'));
+    // Independent-checker layout: the private factory authenticates sites against its upstream branch tip.
+    const T=git(source,'merge-base','HEAD','official/feat/fstar-independent-proof-checker').trim();
+    git(repo,'read-tree',T);git(repo,'restore',`--source=${T}`,'--worktree','--',':(top,glob)fstar/*.fst',':(top,glob)fstar/*.fsti','fstar/tools/checker_modules.json');
+    const branchHooks=await reviewedHooksAt(p,T,T),ids=['Z3NnfReplay.rewrite_ok','Z3SortedProof.consequence','Z3SortedRealLinear.implied_equality'];
+    assert.ok(branchHooks.length>=1 && branchHooks.every(x=>ids.includes(x.hook)));
+    console.log(`Edit sites at ${T.slice(0,12)}: ${branchHooks.map(x=>x.hook).join(', ')}`);
+    const nnf=branchHooks.find(x=>x.hook==='Z3NnfReplay.rewrite_ok');
+    if(nnf){
+      const nf=nnf.module,nt=nnf.tests[0]!,nsrc=await readFile(join(repo,nf),'utf8'),ntests=await readFile(join(repo,nt),'utf8');
+      const same='pulse_fixture_same',sound='pulse_fixture_same_sound';
+      const helpers=`private let ${same} (lhs rhs:expr) : bool = lhs = rhs\n\nprivate let ${sound} (lhs rhs:expr) : Lemma (requires ${same} lhs rhs) (ensures lhs == rhs) = ()\n\n`;
+      const extended=nsrc.replace(nnf.signature,helpers+nnf.signature).replace(nnf.success,`((${nnf.success}) || (${same} lhs rhs))`)
+        .replace(nnf.contract,nnf.contract+` if ${same} lhs rhs then ${sound} lhs rhs else\n  `);
+      const hit=ct('positive',`${nnf.hook} true_expr true_expr`),miss=ct('negative',`not (${nnf.hook} true_expr false_expr)`),controls=ntests+hit+miss;
+      const sorted='fstar/Z3SortedProof.fst',sortedSrc=await readFile(join(repo,sorted),'utf8');
+      const edit=(after:string,testAfter:string,extra:{file:string;before:string;after:string}[]=[])=>checkRuleEdit(p,T,nnf.hook,[{file:nf,before:nsrc,after},{file:nt,before:ntests,after:testAfter},...extra],undefined,T);
+      await edit(extended,controls);
+      for(const bad of [extended.replace(nnf.contract,nnf.contract.replace('requires rewrite_ok','requires False /\\ rewrite_ok')),
+        extended.replace('lhs = rhs\n\nprivate let','admit (); true\n\nprivate let')]){assert.notEqual(bad,extended);await assert.rejects(edit(bad,controls));}
+      await assert.rejects(edit(extended,ntests+hit));
+      await assert.rejects(edit(extended,controls,[{file:sorted,before:sortedSrc,after:sortedSrc+'\n'}]));
+    }
   }finally{await rm(dir,{recursive:true,force:true});}
 }

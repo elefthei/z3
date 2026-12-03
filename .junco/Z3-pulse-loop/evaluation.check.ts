@@ -55,6 +55,14 @@ const checkScope = (r: Record<string,unknown>) => validateScope(r, ["M.fst"], ["
 checkScope(scope);
 for (const bad of [{source_sha:"parent"}, {backend:"cherry"}, {mode:"checker"}, {native_tests:false}, {fstar:"nightly"}, {selected_count:1},
   {selected_modules:["T.fst","M.fst"]}, {selected_modules:["M.fst","M.fst"]}, {registered_not_selected:["T.fst"]}]) assert.throws(() => checkScope({...scope,...bad}));
+// Branch CI gate: only the checker's dependency closure, in manifest order, and no native tests.
+const closure = {source_sha: "candidate", backend: "ocaml", mode: "checker", native_tests: false, fstar: "release",
+  selected_modules: ["A.fst","Z3NativeProof.fst"], selected_count: 2, registered_not_selected: ["B.fst","T.fst"]};
+const checkClosure = (r: Record<string,unknown>, flag = true) => validateScope(r, ["A.fst","B.fst","Z3NativeProof.fst"], ["T.fst"], "candidate", "release\n", flag);
+checkClosure(closure);
+assert.throws(() => checkClosure(closure, false));
+for (const bad of [{mode:"full"}, {native_tests:true}, {selected_modules:["A.fst"],selected_count:1,registered_not_selected:["B.fst","Z3NativeProof.fst","T.fst"]},
+  {selected_modules:["Z3NativeProof.fst","A.fst"]}, {registered_not_selected:["T.fst"]}, {selected_count:3}, {source_sha:"parent"}]) assert.throws(() => checkClosure({...closure,...bad}));
 const native = {solve_ms: 0.1, marshal_ms: 2, check_ms: 3, expressions: 4, declarations: 5, proof_nodes: 6, semantics: "sorted-core"};
 const stats = "solve_ms=0.100 marshal_ms=2.000 check_ms=3.000 expressions=4 declarations=5 proof_nodes=6 semantics=sorted-core";
 checkStatistics(stats, native);

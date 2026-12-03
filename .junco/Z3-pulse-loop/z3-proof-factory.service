@@ -5,7 +5,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=exec
-WorkingDirectory=%h/git/z3/.junco/Z3-pulse-loop
+WorkingDirectory=%h/.local/state/z3-proof-factory-src/z3/.junco/Z3-pulse-loop
 EnvironmentFile=%h/.config/z3-proof-factory.env
 Environment="PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Environment=OPAMSWITCH=aeneas GIT_TERMINAL_PROMPT=0

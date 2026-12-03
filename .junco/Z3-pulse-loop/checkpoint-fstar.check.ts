@@ -80,7 +80,7 @@ async function stopped(pid: number) {
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true; throw error; }
 }
 
-async function processTree(root: string, exe: string, run: Run, mode: 'expiry'|'cancel'|'orphan', seed: string, trace: tracer.DataflowProcessEvent[]) {
+async function processTree(root: string, exe: string, run: Run, mode: 'expiry'|'cancel'|'orphan', seed: string, trace: tracer.DataflowProcessEvent[], native: boolean) {
   const out = await mkdtemp(join(root, mode+'-')), pids = join(out,'pids'), log = join(out,'build.log');
   const controller = new AbortController(), operator = Error('operator cancelled');
   const abort = mode === 'cancel' ? setInterval(() => { if (existsSync(pids)) controller.abort(operator); }, 10) : undefined;
@@ -103,8 +103,12 @@ async function processTree(root: string, exe: string, run: Run, mode: 'expiry'|'
     const processes: number[] = JSON.parse(await readFile(pids,'utf8')); assert.equal(processes.length,2);
     for (const pid of processes) assert.ok(await stopped(pid),`fixture process still running: ${pid}`);
     assert.deepEqual((await readdir(out)).sort(),['build.log','pids']);
-    if (run === sh) assert.deepEqual(trace,[]);
-    else {
+    // Without a collection the plain runner still reports start and end, but has no seed or snapshot.
+    if (!native) {
+      const [start,end] = trace;
+      assert.ok(trace.length === 2 && start?.phase === 'start' && start.label === label && start.seed === '' && start.stagedDir === undefined && end?.phase === 'end');
+      if (mode === 'orphan') { assert.equal(end.outcome,'exit'); assert.equal(end.exitCode,9); }
+    } else {
       const end = trace.at(-1);
       assert.ok(end?.phase === 'end');
       if (mode === 'orphan') {
@@ -118,7 +122,7 @@ async function processTree(root: string, exe: string, run: Run, mode: 'expiry'|'
       } else assert.equal(end.outcome,'cancelled');
     }
   } catch (error) {
-    throw Error(`${mode} (${run === sh ? 'sh' : 'native'}): ${await readFile(log,'utf8').catch(() => 'no build log')}`, {cause:error});
+    throw Error(`${mode} (${native ? 'native' : 'sh'}): ${await readFile(log,'utf8').catch(() => 'no build log')}`, {cause:error});
   } finally { clearInterval(abort); clearTimeout(guard); }
 }
 
@@ -145,7 +149,7 @@ export async function checkCheckpointCompiler() {
           });
           for (const mode of ['expiry','cancel','orphan'] as const) {
             const trace: tracer.DataflowProcessEvent[] = [];
-            await withCollectionRunner(owner,undefined,seed,run => processTree(root,exe,run,mode,seed,trace),e => trace.push(e));
+            await withCollectionRunner(owner,undefined,seed,run => processTree(root,exe,run,mode,seed,trace,owner !== undefined),e => trace.push(e));
           }
         }
       } finally { await collection.close(); }

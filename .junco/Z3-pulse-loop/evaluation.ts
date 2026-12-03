@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { closeSync, createReadStream, openSync, writeFileSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { cpus, homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { evidenceBytes, isPrivateCampaign, ownedDirectory, saveEvidence, type Paths } from "./state.ts";
@@ -212,12 +212,16 @@ async function prProtected(p: ForkPaths, root: string, tree: string, base: strin
     await boundFork({...p, state:fork.pub.state}, fork.pub, fork.parent, signal);
   }
   const immutableTools = [SCOPE, HARNESS, ".github/scripts/install-pulse-checker-toolchains.sh", ".github/workflows/pulse-checker-build.yml"];
-  await git(p.repo, "diff", "--quiet", "--no-ext-diff", "--no-textconv", REVIEW, upstream, "--", ...immutableTools);
+  // The private factory follows the independent-checker branch, whose tools and layout legitimately differ from REVIEW.
+  // Its official files must still parse; tools at base and tree must equal upstream's (below).
+  const checkerScope = isPrivateCampaign(p);
+  if (!checkerScope) await git(p.repo, "diff", "--quiet", "--no-ext-diff", "--no-textconv", REVIEW, upstream, "--", ...immutableTools);
   const candidate = await lsTree(root, tree, "fstar"), parent = await lsTree(root, base, "fstar");
   const proofChecks: {repo:string;rev:string;file:string;before:string;after:string}[] = [];
   // Inspect the authenticated upstream build language before accepting it as a reference.
   const official = await lsTree(p.repo, upstream, "fstar"), reviewed = await lsTree(p.repo, REVIEW, "fstar");
-  validateRegistration(await blob(p.repo, REVIEW, MODULES), await blob(p.repo, upstream, MODULES),
+  if (checkerScope) { scopeManifest(await blob(p.repo, upstream, MODULES)); moduleLists(await blob(p.repo, upstream, BUILD), ["order"] as const); }
+  else validateRegistration(await blob(p.repo, REVIEW, MODULES), await blob(p.repo, upstream, MODULES),
     await blob(p.repo, REVIEW, BUILD), await blob(p.repo, upstream, BUILD), new Set([...official.keys()].filter(k => !reviewed.has(k))));
   async function compare(repo: string, rev: string, ref: Map<string,string>, to: string, target: Map<string,string>) {
     const added = new Set([...target.keys()].filter(k => !ref.has(k)));
@@ -381,7 +385,7 @@ async function readInputs(p: Paths, signal?: AbortSignal): Promise<Inputs> {
       upstreamScope: (await git(p.repo, "rev-parse", `${p.reviewedUpstream}:${SCOPE}`)).trim(),
       parentManifest: (await git(p.worktree, "rev-parse", `${sha}:${MODULES}`)).trim(),
       parentBuild: (await git(p.worktree, "rev-parse", `${sha}:${BUILD}`)).trim() }),
-    protectedCommit: reference, harnessSha256, evaluationSha256: await fileHash(import.meta.path),
+    protectedCommit: reference, harnessSha256, evaluationSha256: await fileHash(import.meta.path), buildScope: pr && isPrivateCampaign(p) ? "checker" : "full",
     fstarCheckpointTimeoutMs, checkpointDriverSha256: await fileHash(driverPath),
     groupDriverSha256: await fileHash(join(import.meta.dir, "process-group.ts")), measuredRunnerSha256: await fileHash(join(import.meta.dir, "collection-runner.ts")),
     timeoutExe, timeoutSha256: await fileHash(timeoutExe), timeoutVersion,
@@ -413,22 +417,31 @@ async function checkoutTestedTree(p: Paths, out: string, input: Pick<Inputs, "sh
   await git(root, "switch", "--no-overwrite-ignore", "--detach", commit);
   return commit;
 }
-function validateScope(report: Record<string, unknown>, modules: string[], tests: string[], source: string, fstar: string) {
+function validateScope(report: Record<string, unknown>, modules: string[], tests: string[], source: string, fstar: string, checkerScope = false) {
+  if (checkerScope) {
+    // The branch's CI gate: the checker's dependency closure, without the native tests.
+    const chosen = Array.isArray(report.selected_modules) ? report.selected_modules : [], sel = new Set(chosen);
+    requireThat(report.source_sha === source && report.backend === "ocaml" && report.mode === "checker" && report.native_tests === false &&
+      report.fstar === fstar.trim() && JSON.stringify(chosen) === JSON.stringify(modules.filter(m => sel.has(m))) && sel.has("Z3NativeProof.fst") &&
+      report.selected_count === chosen.length && JSON.stringify(report.registered_not_selected) === JSON.stringify([...modules, ...tests].filter(m => !sel.has(m))),
+      "wrong source, compiler or checker verification scope");
+    return;
+  }
   const selected = [...modules, ...tests];
   requireThat(report.source_sha === source && report.backend === "ocaml" && report.mode === "full" && report.native_tests === true &&
     report.fstar === fstar.trim() && report.selected_count === selected.length &&
     JSON.stringify(report.selected_modules) === JSON.stringify(selected) && JSON.stringify(report.registered_not_selected) === "[]", "wrong source, compiler or incomplete native verification scope");
 }
-async function scopeEvidence(p: Paths, out: string, tree: string, source: string, fstar: string) {
+async function scopeEvidence(p: Paths, out: string, tree: string, source: string, fstar: string, checkerScope = false) {
   const path = join(out, "scope-ocaml.json");
   await regular(path);
   const {modules, tests} = scopeManifest(await blob(p.worktree, tree, MODULES));
-  validateScope(await json(path), modules, tests, source, fstar);
-  return { scope_sha256: await fileHash(path), native_tests_sha256: await fileHash(join(p.checkerDir, "native-tests")) };
+  validateScope(await json(path), modules, tests, source, fstar, checkerScope);
+  return { scope_sha256: await fileHash(path), ...(!checkerScope && { native_tests_sha256: await fileHash(join(p.checkerDir, "native-tests")) }) };
 }
 
 /** Reconstruct a native red inventory from its bytes. No checkout, reservation or marker is created here. */
-export async function failedBuildEvidence(out: string, sha: string, tree: string, upstream: string, evaluator: string, cleanParent: boolean) {
+export async function failedBuildEvidence(out: string, sha: string, tree: string, upstream: string, evaluator: string, cleanParent: boolean, checkerScope = false) {
   requireConfig(!(ownedDirectory(out,true).mode & 0o077), "failed build output is not private");
   const artifacts: Record<string,string> = {};
   const take = (key:string) => {const bytes = evidenceBytes(join(out,key)); artifacts[key] = hash(bytes); return bytes;};
@@ -464,8 +477,9 @@ export async function failedBuildEvidence(out: string, sha: string, tree: string
   if (invoked !== module || !plain.slice(first.index).split(/\r?\n/).some(line =>
       line.replace(/^\s*\|?\s*/,"").trimEnd() === failed + module)) return undefined;
   const scope = JSON.parse(take("scope-ocaml.json").toString());
-  validateScope(scope,modules,tests,source,id.fstar);
-  requireConfig(scope.selected_modules.includes(module), "failed proof was not selected for native verification");
+  validateScope(scope,modules,tests,source,id.fstar,checkerScope);
+  requireConfig(scope.selected_modules.includes(module) || checkerScope && Array.isArray(build.extra_modules) && build.extra_modules.includes(module),
+    "failed proof was not selected for native verification");
   const file = `fstar/${module}`, bytes = take(`source/${file}`);
   const object = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
   requireConfig((await lsTree(root,tree,file)).get(file) === `100644 blob ${object}`, "failed proof source differs from immutable tree");
@@ -475,20 +489,55 @@ export async function failedBuildEvidence(out: string, sha: string, tree: string
 async function execute(p: Paths, out: string, input: Inputs, signal: AbortSignal | undefined, run: Run, cache?: string, checked?: CheckedTests) {
   await mkdir(out, { recursive: true, mode: 0o700 });
   requireThat(!(await readdir(out)).length && await realpath(out) === resolve(out), `refusing nonempty or aliased evidence directory: ${out}`);
-  const pr = p.reviewedUpstream !== undefined;
+  const pr = p.reviewedUpstream !== undefined, checkerScope = pr && isPrivateCampaign(p);
   if (pr && input.tree !== (await git(p.worktree, "rev-parse", `${input.sha}^{tree}`)).trim()) await validatePatch(p, input.sha, p.worktree, checked, signal);
   else await checkProtected(p, p.worktree, input.tree, input.sha, undefined, signal).catch(configurationFailure);
+  // Checker scope verifies the closure only; registered tests the candidate edits are verified separately below.
+  const {modules, tests}: {modules: string[]; tests: string[]} = checkerScope ? scopeManifest(await blob(p.worktree, input.tree, MODULES)) : {modules: [], tests: []};
+  let changed: string[] = [];
+  if (checkerScope) {
+    const official = await lsTree(p.repo, p.reviewedUpstream!, "fstar"), mine = await lsTree(p.worktree, input.tree, "fstar");
+    changed = tests.filter(n => official.get(`fstar/${n}`) !== mine.get(`fstar/${n}`));
+  }
   const source = pr ? await checkoutTestedTree(p, out, input) : input.sha;
   p = evaluationPaths(p, out);
   if (cache && await exists(cache)) await must(["/bin/cp", "-a", "--reflink=auto", "--", cache, p.fstarCache], {cwd:out, signal});
-  const start = Date.now(), harness = join(out, "run_checker_regressions.py");
+  const start = Date.now(), harness = join(out, "run_checker_regressions.py"), buildLog = join(out, "build.log");
   await writeFile(harness, input.harness, { flag: "wx", mode: 0o400 });
   await save(join(out, "evaluator.json"), input.identity);
-  const build = await withCheckpointCompiler(p.fstarExe, out, signal, (compiler, stop) =>
-    run(cleanCmd(opam(p, "pwsh", "-NoProfile", "-File", BUILD, "-FstarExe", compiler,
+  const extra: string[] = [];
+  const verifyEdited = async (compiler: string, stop: AbortSignal): Promise<Result> => {
+    const cwd = join(p.worktree, "fstar"), z3 = join(p.z3Install, "bin/z3"), registered = [...modules, ...tests];
+    const version = /Z3 version (\d+\.\d+\.\d+)/.exec(await must([z3, "--version"], { cwd: out, signal: stop }))?.[1];
+    requireThat(version, "checkout solver reports no version");
+    await mkdir(join(out, "extra"), { mode: 0o700 });
+    for (const test of changed) {
+      const dep = await run(cleanCmd(opam(p, compiler, "--dep", "full", test, "--cache_dir", p.fstarCache, "--already_cached", "Prims,FStar")), { cwd, signal: stop });
+      requireThat(dep.code === 0, `F* dependency scan failed for ${test}`);
+      const lines = (dep.stdout + dep.stderr).replace(/\\\r?\n/g, " ").split(/\r?\n/);
+      const deps = new Set(lines.filter(l => /^ALL_FSTI?_FILES\s*=/.test(l)).flatMap(l => l.replace(/^[^=]*=/, "").trim().split(/\s+/)).map(f => basename(f)));
+      for (const name of [...registered.filter(n => n !== test && deps.has(n)), test]) {
+        if (name !== test && await exists(join(p.fstarCache, `${name}.checked`))) continue;
+        extra.push(name);
+        await appendFile(buildLog, `Verifying ${name}\n`);
+        const log = join(out, "extra", `${extra.length}-${name}.log`);
+        const r = await run(cleanCmd(opam(p, compiler, "--timing", "--message_format", "human", "--warn_error", "@1..999", "--cache_checked_modules",
+          "--cache_dir", p.fstarCache, "--include", p.fstarCache, "--smt", z3, "--z3version", version, name)), { cwd, log, signal: stop });
+        await appendFile(buildLog, await readFile(log));
+        if (r.code !== 0) {
+          await appendFile(buildLog, `${tests.includes(name) ? "F*/Pulse regressions failed: " : "F* verification failed: "}${name}\n`);
+          return r;
+        }
+      }
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const build = await withCheckpointCompiler(p.fstarExe, out, signal, async (compiler, stop) => {
+    const r = await run(cleanCmd(opam(p, "pwsh", "-NoProfile", "-File", BUILD, "-FstarExe", compiler,
       "-Z3WindowsBuildDir", p.z3Build, "-Z3InstallDir", p.z3Install, "-CacheDir", p.fstarCache, "-WslBuildDir", p.checkerDir,
-      "-OpamSwitch", p.opamSwitch, "-BuildJobs", String(BUILD_JOBS), "-RunTests", ...(pr ? ["-ReportDir", out] : []))), { cwd: p.worktree, log: join(out, "build.log"), signal: stop })
-  ).catch(error => {
+      "-OpamSwitch", p.opamSwitch, "-BuildJobs", String(BUILD_JOBS), ...(checkerScope ? [] : ["-RunTests"]), ...(pr ? ["-ReportDir", out] : []))), { cwd: p.worktree, log: buildLog, signal: stop });
+    return checkerScope && r.code === 0 && changed.length ? verifyEdited(compiler, stop) : r;
+  }).catch(error => {
     if (signal?.aborted) {
       if (error === signal.reason) throw error;
       throw new AggregateError([signal.reason,error], "Checkpoint cancelled with a teardown error", {cause:signal.reason});
@@ -499,18 +548,18 @@ async function execute(p: Paths, out: string, input: Inputs, signal: AbortSignal
   signal?.throwIfAborted();
   requireThat(Number.isInteger(build.code) && build.code >= 0 && build.code < 128, `build was interrupted: ${build.code}`);
   const metadata = { sha: input.sha, tree: input.tree, evaluator: input.evaluator, wall_seconds: (Date.now() - start) / 1000, exit_code: build.code, fstar_exe: p.fstarExe,
-    ...(pr && { source_sha: source, build_log_sha256: await fileHash(join(out, "build.log")) }) };
+    ...(pr && { source_sha: source, build_log_sha256: await fileHash(buildLog) }), ...(checkerScope && { build_scope: "checker", extra_modules: extra }) };
   if (build.code !== 0) {
     await save(join(out, "build.json"), metadata);
     if (pr) {
-      const failed = await failedBuildEvidence(out,input.sha,input.tree,p.reviewedUpstream!,input.evaluator,false);
+      const failed = await failedBuildEvidence(out,input.sha,input.tree,p.reviewedUpstream!,input.evaluator,false,checkerScope);
       if (failed) saveEvidence(join(out,"failed-build.json"),failed.inventory,true);
     }
     return false;
   }
   const checker_version = (await must([p.checker, "--version"], { cwd: out, signal })).trim();
   requireThat(checker_version.length > 0, "built checker has no producer version");
-  await save(join(out, "build.json"), { ...metadata, ...(pr && await scopeEvidence(p, out, input.tree, source, input.identity.fstar)),
+  await save(join(out, "build.json"), { ...metadata, ...(pr && await scopeEvidence(p, out, input.tree, source, input.identity.fstar, checkerScope)),
     checker_version, checker_sha256: await fileHash(p.checker), z3_sha256: await fileHash(join(p.z3Install, "bin/z3")) });
   for (const c of CORPORA) {
     const dir = join(out, c.name);
@@ -577,7 +626,7 @@ function retainedOutcome(code: number | null, text: string) {
 }
 
 async function inspect(p: Paths, out: string, input: Inputs, signal?: AbortSignal): Promise<Analysis> {
-  const pr = p.reviewedUpstream !== undefined;
+  const pr = p.reviewedUpstream !== undefined, checkerScope = pr && isPrivateCampaign(p);
   p = evaluationPaths(p, out);
   const build = await json(join(out, "build.json"));
   requireConfig(hash(JSON.stringify(await json(join(out, "evaluator.json")))) === input.evaluator, "wrong retained evaluator/toolchain inputs");
@@ -596,7 +645,7 @@ async function inspect(p: Paths, out: string, input: Inputs, signal?: AbortSigna
   const a: Analysis = { sha: input.sha, tree: input.tree, evaluator: input.evaluator, buildOk: build.exit_code === 0, ciPass: build.exit_code === 0, statsCases: 0, tested: 0, counts: {}, pending: 0, proofNodes: 0, checkMs: 0, solveMs: 0, families: [], cases: {}, lemmas: 0, assumed: 0 };
   if (!a.buildOk) {
     if (pr) {
-      const failed = await failedBuildEvidence(out,input.sha,input.tree,p.reviewedUpstream!,input.evaluator,false);
+      const failed = await failedBuildEvidence(out,input.sha,input.tree,p.reviewedUpstream!,input.evaluator,false,checkerScope);
       const path = join(out,"failed-build.json");
       if (failed) {
         const seal = evidenceBytes(path);
@@ -608,14 +657,14 @@ async function inspect(p: Paths, out: string, input: Inputs, signal?: AbortSigna
   }
   if (pr) requireConfig(!await exists(join(out,"failed-build.json")), "green build has failed-build inventory");
   if (pr) {
-    for (const path of [p.checker, join(p.checkerDir, "native-tests"), join(p.z3Install, "bin/z3")]) await regular(path);
-    const scope = await scopeEvidence(p, out, input.tree, source, input.identity.fstar);
-    requireConfig(scope.scope_sha256 === build.scope_sha256 && scope.native_tests_sha256 === build.native_tests_sha256, "retained native scope or tests changed");
+    for (const path of [p.checker, ...(checkerScope ? [] : [join(p.checkerDir, "native-tests")]), join(p.z3Install, "bin/z3")]) await regular(path);
+    const scope = await scopeEvidence(p, out, input.tree, source, input.identity.fstar, checkerScope);
+    requireConfig(scope.scope_sha256 === build.scope_sha256 && (checkerScope || scope.native_tests_sha256 === build.native_tests_sha256), "retained native scope or tests changed");
   }
   requireConfig(build.checker_sha256 === await fileHash(p.checker) && build.z3_sha256 === await fileHash(join(p.z3Install, "bin/z3")), "built checker or checkout solver changed");
   const need: { path: string; verdict: string; memory: number }[] = [];
   const artifacts: Record<string,string> = pr ? {
-    "build.log": build.build_log_sha256, "checker/checker": build.checker_sha256, "checker/native-tests": build.native_tests_sha256,
+    "build.log": build.build_log_sha256, "checker/checker": build.checker_sha256, ...(!checkerScope && { "checker/native-tests": build.native_tests_sha256 }),
     "z3-install/bin/z3": build.z3_sha256, "run_checker_regressions.py": input.identity.harnessSha256,
   } : {};
   for (const [n,c] of CORPORA.entries()) {

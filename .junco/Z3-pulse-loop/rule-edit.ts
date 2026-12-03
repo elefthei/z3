@@ -2,7 +2,7 @@ import { basename, isAbsolute } from 'node:path';
 import { must } from './evaluation.ts';
 import { check, digest, oid } from './publication.ts';
 import { CandidateRejection, candidateCheck as requireEdit, checkGap, checkParentHelperNames, checkProofBodies, lemmaBody, masked, safeProofTerm, segments } from './recovery-verify.ts';
-import type { Paths } from './state.ts';
+import { isPrivateCampaign, type Paths } from './state.ts';
 
 // This is an object identity, not a configurable branch/checkout. All spans, headers,
 // aliases, callers and old success expressions below are read from these reviewed bytes.
@@ -12,8 +12,10 @@ const blob=(p:Paths,rev:string,file:string,signal?:AbortSignal)=>git(p,signal,'c
 const path=(mod:string)=>`fstar/${mod}.fst`;
 const relational=['Z3UnifiedProof.relational_step','Z3UnifiedProof.lemma_relational_step_sound'];
 const sorted=['Z3SortedProof.check_node_cached','Z3SortedProof.lemma_check_node_cached'];
-type Site={mod:string;pred:string;proof:string;args:string;guard:string;test:string;callers:string[]};
-const site=(mod:string,pred:string,proof:string,args:string,guard:string,test:string,callers:string[]):Site=>({mod,pred,proof,args,guard,test,callers});
+type Site={mod:string;pred:string;proof:string;args:string;guard:string;test:string;callers:string[];suffix:string};
+const site=(mod:string,pred:string,proof:string,args:string,guard:string,test:string,callers:string[],suffix=''):Site=>({mod,pred,proof,args,guard,test,callers,suffix});
+/** A reviewed site that does not match the reference bytes is skipped, never adapted. */
+class SiteMismatch extends Error {}
 const sites=[
   site('Z3BooleanRewrite','boolean_search','lemma_boolean_search_sound','s t','get_sort s = bool_sort && get_sort t = bool_sort &&','Z3ResolutionProofCheckerTests',relational),
   site('Z3ConditionalRewrite','base_equivalent','lemma_base_equivalent_sound','s t','','Z3ResolutionProofCheckerTests',['Z3ConditionalRewrite.check','Z3ConditionalRewrite.lemma_check_sound','Z3ConditionalRewrite.equivalent','Z3ConditionalRewrite.lemma_equivalent_sound',...relational]),
@@ -24,6 +26,12 @@ const sites=[
   else get_sort a = A.real_s && get_sort b = A.real_s && D.scoped [] a && D.scoped [] b &&`,'Z3SortedProofTests',['Z3SortedProof.real_equality',...sorted]),
   site('Z3TheoryNormalize','consequence','lemma_consequence','facts conclusion','','Z3ResolutionProofCheckerTests',['Z3UnifiedProof.logical_step','Z3UnifiedProof.lemma_logical_step_sound','Z3UnifiedProof.checked_theory_lemma','Z3UnifiedProof.lemma_check_node_sound']),
   site('Z3SortedProof','consequence','lemma_consequence','s facts conclusion','D.scoped_args [] facts && D.scoped [] conclusion && get_sort conclusion = bool_sort &&','Z3SortedProofTests',sorted),
+];
+// Edit sites at a feat/fstar-independent-proof-checker reference (the private factory's upstream).
+const sortedSites=[
+  site('Z3NnfReplay','rewrite_ok','lemma_rewrite_at','lhs rhs','','Z3NnfReplayTests',['Z3SortedProof.sorted_rewrite','Z3SortedProof.lemma_sorted_rewrite',...sorted]),
+  site('Z3SortedProof','consequence','lemma_consequence','s facts conclusion','D.scoped_args [] facts &&\n  (let scoped = D.scoped [] conclusion in\n   scoped && get_sort conclusion = bool_sort &&','Z3SortedProofTests',sorted,')'),
+  sites.find(s=>s.mod==='Z3SortedRealLinear')!,
 ];
 export type RuleHook={hook:string;module:string;tests:string[];signature:string;lemma:string;contract:string;guard:string;success:string;operations:string[];callers:{name:string;sha256:string;referenceSha256:string;signature:string}[];reference:string;policySha256:string;editForm:string};
 export type RuleChange={file:string;before:string;after:string};
@@ -36,16 +44,20 @@ type Span={start:number;def:number;end:number};
 type Src={text:string;spans:Span[]};
 function decl(src:Src,name:string) {
   const ds=src.spans.filter(d=>nameOf(src.text.slice(d.def,d.end))===name);
-  check(ds.length===1,`Missing or ambiguous reviewed declaration ${name}`);
+  if(ds.length!==1)throw new SiteMismatch(`Missing or ambiguous reviewed declaration ${name}`);
   return src.text.slice(ds[0]!.start,ds[0]!.end);
 }
+// The declaration is header + guard + success + suffix; only the success expression may be extended.
 function parts(s:Site,source:string) {
   const header=/^let [a-z_]+\s+[^=]+?: bool =\s*/.exec(source)?.[0];
-  check(header && nameOf(header)===s.pred,'Missing reviewed predicate header');
-  const body=source.slice(header.length);check(body.startsWith(s.guard),'Reviewed guard no longer matches pinned declaration');
-  const rest=body.slice(s.guard.length),success=rest.trimStart();check(success,'Empty reviewed success expression');
-  return {header:header.trimEnd(),prefix:source.slice(0,source.length-success.length),success};
+  if(!header || nameOf(header)!==s.pred)throw new SiteMismatch('Missing reviewed predicate header');
+  const body=source.slice(header.length).trimEnd();
+  if(!body.startsWith(s.guard) || !body.endsWith(s.suffix) || body.length<s.guard.length+s.suffix.length)throw new SiteMismatch('Reviewed guard or suffix no longer matches the reference declaration');
+  const rest=body.slice(s.guard.length,body.length-s.suffix.length),success=rest.trim();check(success,'Empty reviewed success expression');
+  const start=header.length+s.guard.length+rest.length-rest.trimStart().length;
+  return {header:header.trimEnd(),prefix:source.slice(0,start),success,suffixText:source.slice(start+success.length)};
 }
+const middle=(text:string,prefix:string,suffix:string)=>text.slice(prefix.length,text.length-suffix.length);
 
 // Every executable identifier must denote a parameter, a fresh local binding, another
 // checked private helper, or one of these reviewed pure operations. No module lookup,
@@ -59,6 +71,7 @@ const structural:Record<string,string>={
   Z3SortedRealLinear:'real_equation equality_bound A.real_s',
   Z3TheoryNormalize:'constructor_term constructor_replacement constructor_premise',
   Z3SortedProof:'equations known_equal int_equation negated bound branch_literal complement disjuncts',
+  Z3NnfReplay:'',
 };
 const types='(?:(?:list|option)\\s+)*(?:bool|expr|int|nat|pos|sort|func_decl|S\\.checked_schema)';
 const binder=`\\(\\s*([a-z][\\w]*(?:\\s+[a-z][\\w]*)*)\\s*:\\s*(${types})\\s*\\)`;
@@ -104,7 +117,7 @@ function extension(s:Site,next:string,previous:string):string[] {
   requireEdit(next.slice(start,end)===previous,'Original success expression changed');return calls;
 }
 async function production(p:Paths,s:Site,reference:Src,old:Src,next:Src,historical:boolean,signal?:AbortSignal) {
-  const pd=decl(reference,s.pred),pr=decl(reference,s.proof),{prefix,success}=parts(s,pd);
+  const pd=decl(reference,s.pred),pr=decl(reference,s.proof),{prefix,success,suffixText}=parts(s,pd);
   const original=new Set(words(masked(old.text))),added=new Set<string>(),computes=new Set<string>();
   const allowed=new Set([...words(masked(reference.text)),...`if then else match with when not true false assert assert_norm requires ensures Lemma Tot private let in rec ().`.split(' ')]);
   const operations=new Set([...pure,...structural[s.mod]!.split(' ')]);
@@ -134,8 +147,9 @@ async function production(p:Paths,s:Site,reference:Src,old:Src,next:Src,historic
     checkGap(old.text.slice(a,prev.start),gaps,gap);gaps=[];a=prev.end;i++;
     if(prior===d){if(nm)allowed.add(nm);continue;}
     if(nm===s.pred && nameOf(prior)===nm){
-      requireEdit(prior.startsWith(prefix) && d.startsWith(prefix),'Predicate signature or protected guard changed');
-      const calls=extension(s,d.slice(prefix.length),historical?success:prior.slice(prefix.length));
+      requireEdit(prior.startsWith(prefix) && d.startsWith(prefix) && prior.endsWith(suffixText) && d.endsWith(suffixText) &&
+        d.length>=prefix.length+suffixText.length,'Predicate signature, protected guard or suffix changed');
+      const calls=extension(s,middle(d,prefix,suffixText),historical?success:middle(prior,prefix,suffixText));
       requireEdit(calls.length>0 && (historical || calls.length===1) && calls.every(c=>computes.has(c)),'Rule must extend one success expression with a new private recognizer');used.push(...calls);
       probes.push(probeTerm(d.slice(parts(s,pd).header.length)));
     }else if(nm===s.proof && nameOf(prior)===nm){
@@ -182,71 +196,78 @@ async function controls(p:Paths,src:Src,before:string,s:Site,signal?:AbortSignal
 }
 
 const manifest='fstar/tools/checker_modules.json';
-async function registry(p:Paths,parent:string,signal?:AbortSignal,selected?:string) {
-  oid(parent);const memo=new Map<string,Promise<Src>>();
+async function registry(p:Paths,reference:string,parent:string,signal?:AbortSignal,selected?:string) {
+  oid(reference);oid(parent);const memo=new Map<string,Promise<Src>>();
   check(isAbsolute(p.fstarExe) && (await must(['/usr/bin/sha256sum','--',p.fstarExe],{cwd:p.repo,signal})).startsWith('360741f618a1882b3bb6273afc98e7d564b76448c7a96b00d60c71c0d3abb46a '),'Wrong pinned F* parser');
   function source(rev:string,file:string){const key=rev+file;if(!memo.has(key))memo.set(key,(async()=>{const text=await blob(p,rev,file,signal);const [spans]=await segments(p,file,[text],signal);return {text,spans:spans!};})());return memo.get(key)!;}
-  const changes=(await git(p,signal,'diff','--no-renames','--raw','-z','--no-abbrev',RULE_REFERENCE,parent,'--','fstar')).split('\0');
+  const siteList=reference===RULE_REFERENCE?sites:sortedSites,siteOf=new Map<string,Site>();
+  const changes=(await git(p,signal,'diff','--no-renames','--raw','-z','--no-abbrev',reference,parent,'--','fstar')).split('\0');
   const touched=new Set<string>(),invalid=new Set<string>();
   for(let i=0;i+1<changes.length;i+=2){const file=changes[i+1]!;touched.add(file);if(!/^:100644 100644 [a-f0-9]{40} [a-f0-9]{40} M$/.test(changes[i]!))invalid.add(file);}
   const hooks:RuleHook[]=[];
-  if([...touched].some(f=>f.startsWith('fstar/tools/') || /\.(?:ml|mli|fsti)$/.test(f) || (invalid.has(f) && /^fstar\/[^/]+\.fst$/.test(f))))return {hooks,source};
-  const registered=JSON.parse(await blob(p,RULE_REFERENCE,manifest,signal)) as {modules:string[];tests:string[]};
+  if([...touched].some(f=>f.startsWith('fstar/tools/') || /\.(?:ml|mli|fsti)$/.test(f) || (invalid.has(f) && /^fstar\/[^/]+\.fst$/.test(f))))return {hooks,source,siteOf};
+  const registered=JSON.parse(await blob(p,reference,manifest,signal)) as {modules:string[];tests:string[]};
   // Changes in any production dependency must preserve its reviewed contract. Check prior
   // extensions by the same structural policy, not by accepting a same-named replacement.
-  const changed=[...touched].filter(f=>/^fstar\/[^/]+$/.test(f) && (registered.modules.includes(basename(f)) || sites.some(s=>path(s.test)===f)));
+  const changed=[...touched].filter(f=>/^fstar\/[^/]+$/.test(f) && (registered.modules.includes(basename(f)) || siteList.some(s=>path(s.test)===f)));
   const invalidProduction=new Set<string>(),proofOnly=new Set<string>();
   for(const f of changed){
-    const ref=await source(RULE_REFERENCE,f),test=registered.tests.includes(basename(f)),s=sites.find(x=>path(x.mod)===f);
+    const ref=await source(reference,f),test=registered.tests.includes(basename(f)),s=siteList.find(x=>path(x.mod)===f);
     try {
       const now=await source(parent,f);
       try{
         // Build repairs may change a dependency's or a caller's proof body, never its
         // original header or executable declarations. Receipts confer no exception.
         const names=await checkProofBodies(p,f,ref.text,now.text,signal,test);
-        await checkParentHelperNames(p.repo,RULE_REFERENCE,names,signal);proofOnly.add(f);
+        await checkParentHelperNames(p.repo,reference,names,signal);proofOnly.add(f);
       }catch(e){
         if(!(e instanceof CandidateRejection) || !s)throw e;
-        const names=await production(p,s,ref,ref,now,true,signal);await checkParentHelperNames(p.repo,RULE_REFERENCE,names,signal);
+        const names=await production(p,s,ref,ref,now,true,signal);await checkParentHelperNames(p.repo,reference,names,signal);
       }
-    }catch(e){if(!(e instanceof CandidateRejection))throw e;invalidProduction.add(f);}
+    }catch(e){if(!(e instanceof CandidateRejection || e instanceof SiteMismatch))throw e;invalidProduction.add(f);}
   }
   const depends=new Map<string,Set<string>>();
   async function affected(file:string,seen:Set<string>):Promise<boolean>{
     if(invalidProduction.has(file))return true;if(!invalidProduction.size || seen.has(file))return false;seen.add(file);
-    if(!depends.has(file)){const ref=await blob(p,RULE_REFERENCE,file,signal);depends.set(file,new Set(words(masked(ref)).map(w=>path(w.split('.')[0]!)).filter(f=>f!==file && registered.modules.includes(basename(f)))));}
+    if(!depends.has(file)){const ref=await blob(p,reference,file,signal);depends.set(file,new Set(words(masked(ref)).map(w=>path(w.split('.')[0]!)).filter(f=>f!==file && registered.modules.includes(basename(f)))));}
     for(const dep of depends.get(file)!)if(await affected(dep,seen))return true;return false;
   }
-  for(const s of sites){const hook=`${s.mod}.${s.pred}`,file=path(s.mod),test=path(s.test);if(selected && selected!==hook)continue;
+  for(const s of siteList){const hook=`${s.mod}.${s.pred}`,file=path(s.mod),test=path(s.test);if(selected && selected!==hook)continue;
     if(!registered.modules.includes(basename(file)) || !registered.tests.includes(basename(test)) || invalid.has(test) || invalidProduction.has(test) || invalidProduction.has(path('Z3NativeProof')))continue;
     const seen=new Set<string>();let stale=false;for(const mod of new Set([s.mod,...s.callers.map(c=>c.split('.')[0]!)]))if(await affected(path(mod),seen))stale=true;
     if(stale)continue;
-    const ref=await source(RULE_REFERENCE,file),live=touched.has(file)?await source(parent,file):ref;
-    const p0=decl(ref,s.pred),l0=decl(ref,s.proof),p1=decl(live,s.pred),l1=decl(live,s.proof),{prefix,header}=parts(s,p0);
-    const callers=[];for(const name of s.callers){const [mod,member]=name.split('.') as [string,string],f=path(mod);check(registered.modules.includes(basename(f)),'Unregistered native caller');
-      const d=decl(await source(RULE_REFERENCE,f),member),current=touched.has(f)?decl(await source(parent,f),member):d,lemma=member.startsWith('lemma_');
-      if(d!==current && !(proofOnly.has(f) && lemma && current.slice(0,lemmaBody(current))===d.slice(0,lemmaBody(d)))){stale=true;break;}
-      const end=lemma?lemmaBody(d):d.indexOf(' =');check(end>0,'Missing reviewed caller signature');callers.push({name,sha256:digest(current),referenceSha256:digest(d),signature:d.slice(0,end).trimEnd()});}
-    if(stale)continue;
-    const signature=header,contract=l1.slice(0,lemmaBody(l1));
-    check(p1.startsWith(prefix) && contract===l0.slice(0,lemmaBody(l0)),'Changed reviewed rule contract');
-    const operations=[...pure,...structural[s.mod]!.split(' ')];
-    const policySha256=digest(JSON.stringify([RULE_REFERENCE,policy,s,operations,digest(p0),digest(l0),callers]));
-    hooks.push({hook,module:file,tests:[test],signature,lemma:`${s.mod}.${s.proof}`,contract,guard:s.guard,success:p1.slice(prefix.length),operations,callers,reference:RULE_REFERENCE,policySha256,editForm:policy.replace('ARGS',s.args)});
+    try {
+      const ref=await source(reference,file),live=touched.has(file)?await source(parent,file):ref;
+      const p0=decl(ref,s.pred),l0=decl(ref,s.proof),p1=decl(live,s.pred),l1=decl(live,s.proof),{prefix,header,suffixText}=parts(s,p0);
+      const callers=[];for(const name of s.callers){const [mod,member]=name.split('.') as [string,string],f=path(mod);check(registered.modules.includes(basename(f)),'Unregistered native caller');
+        const d=decl(await source(reference,f),member),current=touched.has(f)?decl(await source(parent,f),member):d,lemma=member.startsWith('lemma_');
+        if(d!==current && !(proofOnly.has(f) && lemma && current.slice(0,lemmaBody(current))===d.slice(0,lemmaBody(d)))){stale=true;break;}
+        const end=lemma?lemmaBody(d):d.indexOf(' =');check(end>0,'Missing reviewed caller signature');callers.push({name,sha256:digest(current),referenceSha256:digest(d),signature:d.slice(0,end).trimEnd()});}
+      if(stale)continue;
+      const signature=header,contract=l1.slice(0,lemmaBody(l1));
+      check(p1.startsWith(prefix) && p1.endsWith(suffixText) && contract===l0.slice(0,lemmaBody(l0)),'Changed reviewed rule contract');
+      const operations=[...pure,...structural[s.mod]!.split(' ')];
+      const policySha256=digest(JSON.stringify([reference,policy,s,operations,digest(p0),digest(l0),callers]));
+      hooks.push({hook,module:file,tests:[test],signature,lemma:`${s.mod}.${s.proof}`,contract,guard:s.guard,success:middle(p1,prefix,suffixText),operations,callers,reference,policySha256,editForm:policy.replace('ARGS',s.args)});
+      siteOf.set(hook,s);
+    } catch(e) { if(!(e instanceof SiteMismatch))throw e; }
   }
-  return {hooks,source};
+  return {hooks,source,siteOf};
 }
-export async function reviewedHooks(p:Paths,parent:string,signal?:AbortSignal):Promise<RuleHook[]> {return (await registry(p,parent,signal)).hooks;}
-export async function checkRuleEdit(p:Paths,parent:string,hookId:string,changes:readonly RuleChange[],signal?:AbortSignal):Promise<void>{
-  const {hooks,source}=await registry(p,parent,signal,hookId),h=hooks.find(h=>h.hook===hookId);requireEdit(h,'No authenticated rule hook at captured parent');
-  const s=sites.find(s=>path(s.mod)===h.module)!;const seen=new Set<string>(),names:string[]=[];
+const referenceOf=(p:Paths)=>isPrivateCampaign(p)?oid(p.reviewedUpstream!):RULE_REFERENCE;
+/** Hooks authenticated against an explicit reference commit. */
+export async function reviewedHooksAt(p:Paths,reference:string,parent:string,signal?:AbortSignal):Promise<RuleHook[]> {return (await registry(p,reference,parent,signal)).hooks;}
+export async function reviewedHooks(p:Paths,parent:string,signal?:AbortSignal):Promise<RuleHook[]> {return reviewedHooksAt(p,referenceOf(p),parent,signal);}
+export async function checkRuleEdit(p:Paths,parent:string,hookId:string,changes:readonly RuleChange[],signal?:AbortSignal,reference=referenceOf(p)):Promise<void>{
+  const {hooks,source,siteOf}=await registry(p,reference,parent,signal,hookId),h=hooks.find(h=>h.hook===hookId);requireEdit(h,'No authenticated rule hook at captured parent');
+  const s=siteOf.get(hookId)!;const seen=new Set<string>(),names:string[]=[];
   for(const c of changes){requireEdit(!seen.has(c.file) && (c.file===h.module || h.tests.includes(c.file)) && c.before!==c.after,'Non-rule file, duplicate or empty edit');seen.add(c.file);
     const old=await source(parent,c.file);check(old.text===c.before,'Candidate before-bytes differ from immutable parent');
     const code=masked(c.after);requireEdit(!/^\s*#(?:line|lang)\b|```/m.test(code),'Unsupported rule source remapping or extension');
     const directives=(src:string)=>src.split('\n').filter(l=>/^\s*#(?:[a-z]+-options|lang|line|light|restart-solver|load|use)\b/.test(l)).join('\n');
     requireEdit(directives(c.after)===directives(c.before),'Rule edit adds or changes a compiler directive');
     const [spans]=await segments(p,c.file,[c.after],signal),next={text:c.after,spans:spans!};
-    if(c.file===h.module)names.push(...await production(p,s,await source(RULE_REFERENCE,c.file),old,next,false,signal));
+    if(c.file===h.module)names.push(...await production(p,s,await source(reference,c.file),old,next,false,signal));
     else names.push(...await controls(p,next,c.before,s,signal));
   }
   requireEdit(seen.has(h.module) && h.tests.some(t=>seen.has(t)),'Require rule implementation, linked proof and positive/negative checked controls');

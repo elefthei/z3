@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual as same } from 'node:util';
 import { agent, graph, JuncoGraph, schedules, syntax, tools } from 'junco';
@@ -10,20 +10,24 @@ import topology from './continuous.yml' with {type:'text'};
 import { openCollection, loadLadder } from './wf.ts';
 import { acquire, current, next, paths, prepare, privateCampaignPaths, promotePrivateProof } from './state.ts';
 import { check, oid, type Parent } from './publication.ts';
-import { seal } from './discovery.ts';
+import { rotation, seal } from './discovery.ts';
 import { recoveryTools } from './recovery-tools.ts';
 import { startBaseline, openRepairRound } from './continuous-repair.ts';
 import { openTargetRound } from './continuous-target.ts';
-import { produceCertificates } from './continuous-certificates.ts';
+import { buildSolver, produceCertificates } from './continuous-certificates.ts';
 import { prCandidateFailure } from './evaluation.ts';
+import { baselineCard, errorCard, nextCard, proofsCard, repairCard, selectedCard, solverCard, targetsCard, verdictCard, type Card } from './factory-cards.ts';
 import type { CampaignRuntime, ProofRound } from './continuous-types.ts';
 import type { ProofTask } from './target.ts';
 
 type Lane='certificates'|'checker';
-type Event={lane:Lane;status:string;[k:string]:unknown};
+// certificates: solver|measured|error; checker: baseline|assigned|verified|exhausted|deferred|empty|error|suspended
+export type Event=Card & {lane:Lane;status:string;next:string;details:Record<string,unknown>};
 type Action={event:Event;assignment?:{role:'ProofAuthor'|'TargetGenerator';task:ProofTask}};
 type Target=Awaited<ReturnType<typeof openTargetRound>>;
-const backoff=60_000;
+const backoff=60_000, restartAfter=15*60_000;
+const event=(lane:Lane,status:string,card:Card,next:string,details:Record<string,unknown>={}):Event=>({...card,lane,status,next,details});
+const failed=(lane:Lane,reason:string)=>event(lane,'error',errorCard(lane,reason),'Next: retry in 60 s.',{reason});
 
 // One outstanding completion per lane. A slow compiler cannot hold the solver lane at a scheduler barrier.
 export class Completions {
@@ -33,7 +37,7 @@ export class Completions {
   constructor(private signal:AbortSignal) {}
   start(lane:Lane,op:()=>Promise<Action>) {
     check(!this.jobs.has(lane),'Duplicate '+lane+' job');
-    const job=Promise.resolve().then(op).catch(error=>({event:{lane,status:'error',reason:String(error).slice(-1600)}})).then(result=>{
+    const job=Promise.resolve().then(op).catch(error=>({event:failed(lane,String(error).slice(-1600))})).then(result=>{
       this.jobs.delete(lane);if(this.signal.aborted)return;
       this.items.push(result);this.wake?.();
     });this.jobs.set(lane,job);
@@ -61,7 +65,7 @@ export const Factory:syntax.DeterministicNode<Host>=({context,edges,policy})=>ne
     if(author!==undefined)context.settled('ProofAuthor',author);
     if(boot!==undefined || credit!==undefined){
       if(boot!==undefined){check(!previous && sequence===0 && credit===undefined && boot===0,'Repeated bootstrap');context.start();}
-      else { check(previous && credit===sequence,'Out-of-order factory credit'); context.acknowledge(previous); }
+      else { check(previous && typeof credit==='object' && credit!==null && (credit as {sequence?:unknown}).sequence===sequence,'Out-of-order factory credit'); context.acknowledge(previous); }
       const a=await context.take(); previous=a.event;
       const batch=[send('measured-outcome',{...a.event,sequence:++sequence})];
       if(a.assignment) batch.push(send(a.assignment.role==='ProofAuthor'?'proof-task':'measured-targets',a.assignment.task));
@@ -73,39 +77,70 @@ export const Record:syntax.DeterministicNode<Host>=({edges,policy})=>new graph.n
   let input=yield [],sequence=0;
   while(true){const rows=input.messages.get(graph.EdgeId.create('measured-outcome'));check(rows?.length===1,'Expected one outcome');
     const e=rows[0] as Event & {sequence:number};check(e.sequence===++sequence,'Out-of-order outcome');
-    console.log(JSON.stringify(e));
-    input=yield [graph.Message.create(edges.get('round-verdict')!,e),graph.Message.create(edges.get('next-target')!,sequence)];
+    console.log(JSON.stringify({sequence,lane:e.lane,status:e.status,summary:e.text.split('\n')[0]}));
+    input=yield [graph.Message.create(edges.get('round-verdict')!,e),graph.Message.create(edges.get('next-target')!,{...nextCard(e.next),sequence,lane:e.lane})];
   }
 },policy);
 
-function factoryHost(rt:CampaignRuntime){
+function factoryHost(rt:CampaignRuntime,fail:(code:number)=>void){
   const q=new Completions(rt.signal);
   const delay=(ms:number)=>ms?sleep(ms,undefined,{signal:rt.signal}):Promise.resolve();
-  let certOrdinal=0,ordinal=0,iteration=0,round:ProofRound|undefined,target:Target|undefined;
+  let certOrdinal=0,ordinal=0,iteration=0,round:ProofRound|undefined,target:Target|undefined,base:Awaited<ReturnType<typeof startBaseline>>|undefined;
   let expected:'TargetGenerator'|'ProofAuthor'|undefined,advances=false;
-  function certificate(ms=0){q.start('certificates',async()=>{await delay(ms);const r=await produceCertificates(rt,certOrdinal);check(r.ordinal===certOrdinal,'Wrong proof cohort');certOrdinal++;return {event:{...r,lane:'certificates',status:'measured'}};});}
+  const pauseAfter=(status:string)=>status==='error'||status==='exhausted'&&!advances||advances&&ordinal%rotation.length===0&&status!=='verified';
+  const nextCohort=(n:number)=>`Next: Z3 proof terms for cohort ${rotation[n%rotation.length]} #${n}.`;
+  function solver(ms=0){q.start('certificates',async()=>{
+    await delay(ms);if(ms)rmSync(join(rt.paths.state,'solver'),{recursive:true,force:true});
+    const s=await buildSolver(rt);rt.solver=s.exe;
+    return {event:event('certificates','solver',solverCard(s),nextCohort(certOrdinal),s)};
+  });}
+  function certificate(ms=0){q.start('certificates',async()=>{
+    await delay(ms);const r=await produceCertificates(rt,certOrdinal);check(r.ordinal===certOrdinal,'Wrong proof cohort');certOrdinal++;
+    const {examples:_,...receipt}=r;
+    return {event:event('certificates','measured',proofsCard(r),nextCohort(certOrdinal),receipt)};
+  });}
   function finish(outcome:'verified'|'exhausted'|'deferred'|'empty',reason:string):Action{
-    const id=target?.targetId??null, n=advances?ordinal:null, ok=outcome==='verified';
+    const summary=round?.summary(), id=target?.targetId??null, n=advances?ordinal:null, ok=outcome==='verified', head=rt.parent.P;
     const run=join(rt.paths.state,'runs',String(iteration));
-    seal(join(run,'result.json'),{iteration,ok,accepted_change:Number(ok),commit:ok?rt.parent.P:null,reason});
-    seal(join(run,'round-verdict.json'),{iteration,ordinal:n,outcome,targetId:id,head:rt.parent.P});
+    seal(join(run,'result.json'),{iteration,ok,accepted_change:Number(ok),commit:ok?head:null,reason});
+    seal(join(run,'round-verdict.json'),{iteration,ordinal:n,outcome,targetId:id,head});
     round?.close();round=target=undefined;expected=undefined;if(advances)ordinal++;
-    return {event:{lane:'checker',status:outcome,iteration,ordinal:n,id,reason,head:rt.parent.P}};
+    const extra:string[]=[];
+    if(summary?.kind==='target'){
+      // Measured gaps stay visible even when no edit site could take them.
+      if(outcome==='empty' && summary.eligible>0)extra.push('',...targetsCard(summary).text.split('\n').slice(1));
+      const r=summary.last?.report as {beforeVerdict?:string;afterVerdict?:string|null;afterFamily?:number|null}|undefined;
+      if(r && typeof r==='object' && 'beforeVerdict' in r)extra.push(`Before: ${r.beforeVerdict}; after: ${r.afterVerdict ?? 'missing'}; selected family after: ${r.afterFamily ?? 'n/a'}`);
+    }
+    return {event:event('checker',outcome,verdictCard(summary?.kind??'checker',iteration,outcome,reason,head,extra),
+      `Next: round ${iteration+1} — rebuild the checker baseline at ${head.slice(0,12)}${pauseAfter(outcome)?' after a 60 s pause':''}.`,
+      {iteration,ordinal:n,targetId:id,reason,head})};
   }
   function hand(role:'TargetGenerator'|'ProofAuthor',task:ProofTask):Action{
-    check(!expected,'Grant already in use');expected=role;
-    return {event:{lane:'checker',status:'assigned',iteration,ordinal:advances?ordinal:null,role,taskId:task.taskId},assignment:{role,task}};
+    check(!expected && round,'Grant already in use');expected=role;
+    const summary=round!.summary();
+    const card=summary.kind==='repair'?repairCard(summary,task.history):role==='TargetGenerator'?targetsCard(summary):selectedCard(summary,task.history);
+    return {event:event('checker','assigned',card,`Next: wait for ${role}; the host then verifies its answer.`,
+      {iteration,ordinal:advances?ordinal:null,role,assignedTaskId:task.taskId,summary}),assignment:{role,task}};
   }
   function begin(ms=0){q.start('checker',async()=>{
     await delay(ms);iteration=next(rt.paths);advances=false;
-    const base=await startBaseline(rt);
-    if(base.before.buildOk){check(!prCandidateFailure(base.before),'Incomplete green checker control');advances=true;
-      target=await openTargetRound(rt,iteration,ordinal,base.out,base.before);round=target;const task=await target.generate();return task?hand('TargetGenerator',task):finish('empty',target.reason);
-    }
-    const repair=await openRepairRound(rt,iteration,base);round=repair;const task=await repair.start();return task?hand('ProofAuthor',task):finish('exhausted','No admissible compiler repair');
+    const b=await startBaseline(rt),head=rt.parent.P,green=b.before.buildOk;base=b;
+    return {event:event('checker','baseline',baselineCard(iteration,head,b.before,b.failure),
+      green?`Next: measure checker gaps on discovery cohort ${rotation[ordinal%rotation.length]} #${ordinal}.`:'Next: assign the failing lemma to ProofAuthor.',
+      {iteration,head,buildOk:green,tested:b.before.tested,pending:b.before.pending,failure:b.failure??null})};
   });}
+  function proceed(){
+    const b=base;check(b,'No measured baseline');base=undefined;
+    q.start('checker',async()=>{
+      if(b.before.buildOk){check(!prCandidateFailure(b.before),'Incomplete green checker control');advances=true;
+        target=await openTargetRound(rt,iteration,ordinal,b.out,b.before);round=target;const task=await target.generate();return task?hand('TargetGenerator',task):finish('empty',target.reason);
+      }
+      const repair=await openRepairRound(rt,iteration,b);round=repair;const task=await repair.start();return task?hand('ProofAuthor',task):finish('exhausted','No admissible compiler repair');
+    });
+  }
   return {
-    start(){certificate();begin();},take:()=>q.take(),
+    start(){solver();begin();},take:()=>q.take(),
     grant:()=>expected==='ProofAuthor'?round?.grant():undefined,
     settled(role:'TargetGenerator'|'ProofAuthor',value:unknown){check(expected===role && round,'Stale agent settlement');expected=undefined;
       q.start('checker',async()=>{
@@ -114,21 +149,31 @@ function factoryHost(rt:CampaignRuntime){
       });
     },
     acknowledge(e:Event){
-      if(e.lane==='certificates'){certificate(e.status==='error'?backoff:0);return;}
+      if(e.lane==='certificates'){if(e.status==='error' && !rt.solver)solver(backoff);else certificate(e.status==='error'?backoff:0);return;}
       if(e.status==='assigned')return;
+      if(e.status==='baseline'){proceed();return;}
+      if(e.status==='suspended'){q.start('checker',async()=>{await delay(restartAfter);fail(75);throw Error('Restarting the factory');});return;}
       if(e.status==='error'){
-        // Ambiguity after a grant is not authority to retry or advance the private tip. The solver lane keeps working.
-        round?.close();expected=undefined;
-        const dir=join(rt.paths.state,'runs',String(iteration));
-        if(!iteration || current(rt.paths)!==iteration || existsSync(join(dir,'repair-attempts')) ||
-           existsSync(join(dir,'discovery','generator.json')) || existsSync(join(dir,'private-promotion.json')) ||
-           existsSync(join(dir,'result.json')) || existsSync(join(dir,'round-verdict.json'))) {
-          console.error('Checker lane suspended after an ambiguous transition; certificate production continues:',e.reason);return;
+        const reason=String(e.details.reason);
+        if(/unsupported command effect|shell infrastructure failure/.test(reason) && rt.collection){
+          rt.collection=undefined;console.error('Checker lane: native process tracing failed; host commands now run untraced');
         }
-        advances=existsSync(join(dir,'discovery','round.json'));
-        finish('deferred',String(e.reason));
+        expected=undefined;base=undefined;
+        const dir=join(rt.paths.state,'runs',String(iteration)),has=(name:string)=>existsSync(join(dir,name));
+        // Ambiguity after a promotion or repair admission is not authority to retry or advance the private tip.
+        let ambiguous=!iteration || current(rt.paths)!==iteration || ['private-promotion.json','repair-attempts','result.json','round-verdict.json'].some(has);
+        if(!ambiguous)try{target?.abandon(reason);}catch(error){console.error('Checker lane: could not seal the abandoned target:',error);ambiguous=true;}
+        if(ambiguous){
+          round?.close();round=target=undefined;
+          console.error('Checker lane suspended after an ambiguous transition; certificate production continues:',reason);
+          q.start('checker',async()=>({event:event('checker','suspended',verdictCard('checker',iteration,'suspended',reason,rt.parent.P,[]),
+            'Next: fresh restart in 15 minutes; all factory state is discarded.',{iteration,reason})}));
+          return;
+        }
+        advances=has(join('discovery','round.json'));
+        finish('deferred',reason);
       }
-      begin(e.status==='error'||e.status==='exhausted'&&!advances||advances&&ordinal%6===0&&e.status!=='verified'?backoff:0);
+      begin(pauseAfter(e.status)?backoff:0);
     },
     async close(){round?.close();expected=undefined;await q.join();}
   };
@@ -145,7 +190,8 @@ export async function main(){
     const tracePath=join(p.state,'frontend.sqlite'),db=SqliteTracer.open(tracePath);resources.push(()=>db.close());
     const front=serveFactoryMonitor(tracePath);resources.push(()=>front.close());
     const rt:CampaignRuntime={paths:p,parent,collection,recorder:()=>undefined,signal:ac.signal,promote:async(w,t,patch)=>{rt.parent=await promotePrivateProof(p,rt.parent,w,t,patch,ac.signal);}};
-    const host=factoryHost(rt);
+    // A suspended checker lane restarts the whole service fresh (systemd Restart=always).
+    const host=factoryHost(rt,code=>{process.exitCode=code;ac.abort();});
     const editor=await tools.ToolCollection.create(p.worktree,{policy:tools.LockPolicy,extend:async()=>({tools:recoveryTools(host.grant),close:async()=>{}})});resources.push(()=>editor.close());
     const id=graph.NodeId.create,roles={ProofAuthor:['edit_proof','read_proof'],TargetGenerator:[]};
     const doc=syntax.parse(topology,{sourceName:'continuous.yml'});

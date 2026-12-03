@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, watch, writeFileSync, writeSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -61,10 +62,26 @@ async function measured(binding: tools.ToolBinding, worktree: string, cmd: strin
   } finally { await rm(dir,{recursive:true}); }
 }
 
+/** The plain runner, still visible in the Monitor as start and end events. */
+function plainTraced(trace: Trace): Run {
+  return async (cmd, options) => {
+    const process = randomUUID(), at = () => new Date().toISOString();
+    trace({ process, at: at(), phase: 'start', label: cmd.join(' '), command: cmd[0]!, args: cmd.slice(1), cwd: options.cwd, seed: '' });
+    try {
+      const r = await sh(cmd, options);
+      trace({ process, at: at(), phase: 'end', outcome: 'exit', exitCode: r.code });
+      return r;
+    } catch (e) {
+      trace({ process, at: at(), phase: 'end', outcome: options.signal?.aborted ? 'cancelled' : 'error', exitCode: null, error: String(e).slice(-400) });
+      throw e;
+    }
+  };
+}
+
 /** Host builds borrow an owner, not the worker tool's environment or CPU prefix. */
 export async function withCollectionRunner<T>(collection: tools.ToolCollection | undefined,
   recorder: Parameters<tools.ToolCollection['bind']>[0], worktree: string, fn: (run: Run) => Promise<T>, trace?: Trace) {
-  if (!collection) return fn(sh);
+  if (!collection) return fn(trace ? plainTraced(trace) : sh);
   const binding = collection.bind(recorder);
   const run: Run = async (cmd, options) => {
     const fd = options.log === undefined ? undefined : openSync(options.log, 'wx', 0o600);

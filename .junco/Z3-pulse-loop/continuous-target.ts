@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import { syntax } from 'junco';
 import { withCollectionRunner } from './collection-runner.ts';
-import type { CampaignRuntime } from './continuous-types.ts';
+import type { CampaignRuntime, TargetSummary } from './continuous-types.ts';
 import { freezeDiscovery, observedWitnesses, scanDiscovery, seal } from './discovery.ts';
 import { evaluationPaths, type Analysis } from './evaluation.ts';
 import { check, digest } from './publication.ts';
@@ -22,6 +22,8 @@ export interface TargetRound {
   propose(settlement:unknown):Promise<ProofTask|null>;
   assess(settlement:unknown):Promise<{task?:ProofTask;outcome:'retry'|'verified'|'rejected'|'exhausted'|'deferred';reason:string}>;
   grant():RecoveryWorkspace|undefined;
+  summary():TargetSummary;
+  abandon(why:string):void;
   close():void;
 }
 
@@ -47,7 +49,7 @@ export async function openTargetRound(rt:CampaignRuntime,iteration:number,ordina
   const {offer,offerHash}=bindOffer(f,scan.dir,scan.inventory,history,hooks);
   const checker=evaluationPaths(p,beforeOut).checker;
   let phase:'ready'|'busy'|'generator'|'author'|'done'='ready', choice:TargetChoice|undefined;
-  let task:ProofTask|undefined, attempt:TargetAttempt|undefined, workspace:RecoveryWorkspace|undefined, reason='';
+  let task:ProofTask|undefined, attempt:TargetAttempt|undefined, workspace:RecoveryWorkspace|undefined, reason='', last:TargetSummary['last'];
   function terminal(outcome:'empty'|'deferred'|'exhausted'|'verified',why:string) {
     signal.throwIfAborted();
     closeActivity(f,{iteration,ordinal,outcome,targetId:choice?.w.id??null,head:rt.parent.P},attempt?.k??0);
@@ -66,6 +68,22 @@ export async function openTargetRound(rt:CampaignRuntime,iteration:number,ordina
     get targetId(){return choice?.w.id??null;},
     get reason(){return reason;},
     grant(){return (phase==='author'||phase==='generator') && !signal.aborted ? workspace : undefined;},
+    summary(){
+      const {cohort,ordinal:o,seed}=f.header,{attempted,counts,queryCounts}=scan.inventory;
+      const selected=choice && {witness:choice.w,hook:choice.hook.hook,module:choice.hook.module,tests:choice.hook.tests,
+        obligation:choice.proposal.obligation,positive:choice.proposal.positive,negative:choice.proposal.negative};
+      return {kind:'target',cohort,ordinal:o,seed,attempted,counts,queryCounts,eligible:offer.eligible,offered:offer.offered,
+        hooks:hooks.map(h=>h.hook),selected,attempt:attempt?.k??0,last};
+    },
+    abandon(why){
+      if(phase!=='done'){
+        if(phase==='author' && attempt)revokeTargetAttempt(attempt);
+        workspace=undefined;
+        closeActivity(f,{iteration,ordinal,outcome:'deferred',targetId:choice?.w.id??null,head:rt.parent.P},attempt?.k??0);
+        phase='done';reason=why;
+      }
+      stop.abort();
+    },
     close(){
       if(phase==='author' && attempt)revokeTargetAttempt(attempt);
       workspace=undefined;phase='done';stop.abort();
@@ -100,6 +118,7 @@ export async function openTargetRound(rt:CampaignRuntime,iteration:number,ordina
         phase='busy';
       } finally { workspace=undefined;revokeTargetAttempt(a); }
       const r=await verifyTarget(p,f,beforeOut,w,a,report,rt.collection,rt.recorder,signal,rt.trace);
+      last={status:r.status,reason:r.reason,diagnostic:r.diagnostic,report:r.report};
       bound();
       if(r.status==='rejected') {
         const next=targetTask(f,checker,w,hook,proposal,{task:priorTask,reason:r.reason,diagnostic:r.diagnostic});
