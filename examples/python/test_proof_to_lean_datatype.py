@@ -17,8 +17,12 @@
 # pinned Lean toolchain.
 ############################################
 import copy
+import json
 from pathlib import Path
+import re
+import subprocess
 import sys
+import tempfile
 import unittest
 
 import z3
@@ -338,6 +342,201 @@ class TestDatatypeLeanIntegration(unittest.TestCase):
                                       "-o", str(lean)], capture_output=True, text=True)
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
             self.assertTrue(lean.exists())
+
+
+# A satisfiable input (z3: a = 2, b = 3, p = (mk 2 3)): no certificate of it
+# may ever be published. Round 1's reconstruction (dropped, iter-001 review)
+# turned only the last declaration of a constructor into a Lean function and
+# printed the nodes of an earlier copy as the bare constant `_m.ctors k`,
+# dropping their arguments, so the certificate below checked in Lean.
+SATISFIABLE_PAIRS = _PAIR + """(declare-const a Int)
+(declare-const b Int)
+(declare-const p Pair)
+(assert (= p (mk a b)))
+(assert (not (= p (mk b a))))
+(assert (not (= a b)))
+(check-sat)
+"""
+
+# A satisfiable input whose certificate declares the accessor twice: the
+# reconstruction crashed with KeyError on the second copy's kind.
+SATISFIABLE_FIELDS = _PAIR + """(declare-const p Pair)
+(declare-const q Pair)
+(assert (not (= (fst p) (fst q))))
+(check-sat)
+"""
+
+
+def _declaration(kind, name, domain, sort, parameters=()):
+    return {"kind": kind, "name": name, "domain": list(domain), "range": sort, "parameters": list(parameters)}
+
+
+def _node(declaration, arguments=()):
+    return {"declaration": declaration, "arguments": list(arguments)}
+
+
+def _metadata():
+    """The header of a genuine clause-log certificate (format, versions, query) to tamper with."""
+    certificate = proof_certificate.export_clause_log_certificate(
+        "(declare-const x Int)\n(assert (> x 0))\n(assert (< x 0))\n(check-sat)\n")
+    return {key: value for key, value in certificate.items()
+            if key not in ("declarations", "nodes", "assertions", "proof", "rule_counts", "source_smt2")}
+
+
+def duplicated_constructor_certificate():
+    """A certificate of SATISFIABLE_PAIRS that declares mk twice: the first copy builds both (mk a b) and
+    (mk b a); the second only an unreferenced node. One false euf lemma, (or (not (= p (mk a b))) (= p (mk b
+    a)) (= a b)), and a unit resolution against the three assertions refute the input."""
+    U, D = z3.Z3_OP_UNINTERPRETED, _declaration
+    declarations = [
+        D(U, "p", [], "Pair"), D(U, "a", [], "Int"), D(U, "b", [], "Int"),
+        D(z3.Z3_OP_EQ, "=", ["Int", "Int"], "Bool"),
+        D(z3.Z3_OP_DT_CONSTRUCTOR, "mk", ["Int", "Int"], "Pair"),  # 4: the copy the proof uses
+        D(z3.Z3_OP_EQ, "=", ["Pair", "Pair"], "Bool"),
+        D(z3.Z3_OP_NOT, "not", ["Bool"], "Bool"),
+        D(z3.Z3_OP_PR_ASSERTED, "asserted", ["Bool"], "Proof"),
+        D(z3.Z3_OP_PR_TH_LEMMA, "th-lemma", ["Bool"], "Proof", ["euf"]),
+        D(z3.Z3_OP_OR, "or", ["Bool", "Bool"], "Bool"),  # as the exporter declares every or
+        D(z3.Z3_OP_PR_UNIT_RESOLUTION, "unit-resolution", ["Proof", "Proof", "Proof", "Proof", "Bool"], "Proof"),
+        D(z3.Z3_OP_FALSE, "false", [], "Bool"),
+        D(z3.Z3_OP_DT_CONSTRUCTOR, "mk", ["Int", "Int"], "Pair"),  # 12: a second copy
+    ]
+    N = _node
+    nodes = [N(0), N(1), N(2), N(3, [1, 2]),  # 0 p, 1 a, 2 b, 3 (= a b)
+             N(4, [1, 2]), N(4, [2, 1]),  # 4 (mk a b), 5 (mk b a)
+             N(5, [0, 4]), N(5, [0, 5]),  # 6 (= p (mk a b)), 7 (= p (mk b a))
+             N(6, [7]), N(6, [6]),  # 8 (not 7), 9 (not 6)
+             N(9, [9, 7, 3]), N(8, [10]),  # 10 the clause, 11 its euf lemma
+             N(7, [6]), N(7, [8]),  # 12, 13 asserted
+             N(11), N(6, [3]), N(7, [15]),  # 14 false, 15 (not (= a b)), 16 asserted
+             N(10, [11, 12, 13, 16, 14]),  # 17 the refutation
+             N(12, [1, 2])]  # 18 (mk a b) through the second copy, unreferenced
+    return dict(_metadata(), fragment="qf_uflia", declarations=declarations, nodes=nodes, assertions=[6, 8, 15],
+                proof=17, source_smt2=SATISFIABLE_PAIRS,
+                rule_counts={"asserted": 3, "th-lemma": 1, "unit-resolution": 1})
+
+
+def duplicated_accessor_certificate():
+    """A certificate of SATISFIABLE_FIELDS that declares fst twice (the second copy names an unreferenced
+    node) and refutes the input by a false euf lemma, (= (fst p) (fst q))."""
+    U, D, N = z3.Z3_OP_UNINTERPRETED, _declaration, _node
+    declarations = [
+        D(U, "p", [], "Pair"), D(U, "q", [], "Pair"),
+        D(z3.Z3_OP_DT_ACCESSOR, "fst", ["Pair"], "Int"),
+        D(z3.Z3_OP_EQ, "=", ["Int", "Int"], "Bool"), D(z3.Z3_OP_NOT, "not", ["Bool"], "Bool"),
+        D(z3.Z3_OP_PR_ASSERTED, "asserted", ["Bool"], "Proof"),
+        D(z3.Z3_OP_PR_TH_LEMMA, "th-lemma", ["Bool"], "Proof", ["euf"]),
+        D(z3.Z3_OP_PR_UNIT_RESOLUTION, "unit-resolution", ["Proof", "Proof", "Bool"], "Proof"),
+        D(z3.Z3_OP_FALSE, "false", [], "Bool"),
+        D(z3.Z3_OP_DT_ACCESSOR, "fst", ["Pair"], "Int"),  # 9: a second copy
+    ]
+    nodes = [N(0), N(1), N(2, [0]), N(2, [1]), N(3, [2, 3]), N(4, [4]), N(6, [4]), N(5, [5]), N(8),
+             N(7, [6, 7, 8]), N(9, [0])]
+    return dict(_metadata(), fragment="qf_uflia", declarations=declarations, nodes=nodes, assertions=[5], proof=9,
+                source_smt2=SATISFIABLE_FIELDS, rule_counts={"asserted": 1, "th-lemma": 1, "unit-resolution": 1})
+
+
+class TestDatatypeTampering(unittest.TestCase):
+    """Certificates that misuse constructor and accessor declarations are never published (iter-001 review:
+    a duplicated constructor declaration let Lean accept a refutation of a satisfiable input)."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not _z3_available():
+            raise unittest.SkipTest("the z3 executable is required for the clause log")
+
+    def _assert_satisfiable(self, source):
+        solver = z3.Solver()
+        solver.from_string(source)
+        self.assertEqual(solver.check(), z3.sat)
+
+    def _assert_never_published(self, source, certificate):
+        """Neither the reconstruction nor Lean accepts the certificate, and the reconstruction fails only
+        with ReconstructionError (not a crash); the command line publishes nothing."""
+        self._assert_satisfiable(source)
+        try:
+            text = proof_to_lean.reconstruct(source, copy.deepcopy(certificate))
+        except proof_to_lean.ReconstructionError:
+            text = None
+        if text is not None:
+            with tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "tampered.lean"
+                output.write_text(text)
+                result = lean_test_support.run_check_lean(output)
+            self.assertNotEqual(result.returncode, 0,
+                                "Lean accepted a refutation of a satisfiable input:\n"
+                                + "\n".join(line for line in text.split("\n") if "def term_" in line))
+        with tempfile.TemporaryDirectory() as directory:
+            smt2, bundle, lean = (Path(directory) / name for name in ("input.smt2", "input.json", "input.lean"))
+            smt2.write_text(source)
+            bundle.write_text(json.dumps(certificate))
+            run = subprocess.run([sys.executable, str(_EXAMPLES / "proof_to_lean.py"), str(smt2), str(bundle),
+                                  "-o", str(lean)], capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertNotIn("Traceback", run.stderr)
+            self.assertFalse(lean.exists())
+
+    def test_a_duplicated_constructor_never_refutes_a_satisfiable_input(self):
+        self._assert_never_published(SATISFIABLE_PAIRS, duplicated_constructor_certificate())
+
+    def test_a_duplicated_constructor_is_rejected_before_lean(self):
+        # Whichever copy the proof's nodes use, a constructor with fields is
+        # a function of its arguments: the reconstruction either rejects the
+        # second declaration or converts both, and never prints a node of a
+        # constructor with fields as a constant. Here the false euf lemma
+        # leaves nothing for Lean to accept, so the reconstruction must not
+        # produce a text in which (mk a b) and (mk b a) are one term.
+        certificate = duplicated_constructor_certificate()
+        try:
+            text = proof_to_lean.reconstruct(SATISFIABLE_PAIRS, certificate)
+        except proof_to_lean.ReconstructionError:
+            return
+        terms = dict(re.findall(r"def (term_\d+) [^\n]*:= ([^\n]*)", text))
+        self.assertNotEqual(terms.get("term_4"), terms.get("term_5"), text)
+
+    def test_a_duplicated_accessor_is_an_explicit_rejection(self):
+        certificate = duplicated_accessor_certificate()
+        self._assert_satisfiable(SATISFIABLE_FIELDS)
+        try:
+            proof_to_lean.reconstruct(SATISFIABLE_FIELDS, copy.deepcopy(certificate))
+        except proof_to_lean.ReconstructionError:
+            pass
+        self._assert_never_published(SATISFIABLE_FIELDS, certificate)
+
+    def test_declaration_kinds_cannot_be_swapped(self):
+        # A constructor or an accessor of the input declared as an
+        # uninterpreted function, and a constant declared as a constructor.
+        source = DATATYPE_INPUTS["constructors_differ"]
+        certificate = proof_certificate.export_clause_log_certificate(source)
+        declarations = certificate["declarations"]
+        swaps = []
+        for index, declaration in enumerate(declarations):
+            if declaration["kind"] in (z3.Z3_OP_DT_CONSTRUCTOR, z3.Z3_OP_DT_ACCESSOR):
+                swaps.append((index, z3.Z3_OP_UNINTERPRETED))
+            elif declaration["kind"] == z3.Z3_OP_UNINTERPRETED and declaration["name"] == "x":
+                swaps.append((index, z3.Z3_OP_DT_CONSTRUCTOR))
+        kinds = {declarations[index]["kind"] for index, _ in swaps}
+        self.assertTrue({z3.Z3_OP_DT_CONSTRUCTOR, z3.Z3_OP_UNINTERPRETED} <= kinds, declarations)
+        for index, kind in swaps:
+            tampered = copy.deepcopy(certificate)
+            tampered["declarations"][index]["kind"] = kind
+            with self.subTest(declaration=declarations[index]["name"], kind=kind):
+                with self.assertRaises(proof_to_lean.ReconstructionError):
+                    proof_to_lean.reconstruct(source, tampered)
+
+    def test_an_accessor_cannot_read_another_constructor_field_sort(self):
+        # The accessor's result sort is the input's field sort.
+        source = DATATYPE_INPUTS["real_fields"]
+        certificate = proof_certificate.export_clause_log_certificate(source)
+        accessors = [index for index, declaration in enumerate(certificate["declarations"])
+                     if declaration["kind"] == z3.Z3_OP_DT_ACCESSOR]
+        self.assertTrue(accessors)
+        for index in accessors:
+            tampered = copy.deepcopy(certificate)
+            tampered["declarations"][index]["range"] = "Int"
+            with self.subTest(accessor=certificate["declarations"][index]["name"]):
+                with self.assertRaises(proof_to_lean.ReconstructionError):
+                    proof_to_lean.reconstruct(source, tampered)
 
 
 if __name__ == "__main__":
