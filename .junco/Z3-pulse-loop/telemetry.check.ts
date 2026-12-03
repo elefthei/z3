@@ -18,14 +18,15 @@ let observer: JuncoFrontend | undefined, closeGraph: (()=>Promise<void>) | undef
 try {
   observer = await JuncoFrontend.listen();
   const execution = await JuncoGraph.fromYaml(`graph:\n  nodes: { Probe: { kind: code } }\n  edges: [{ from: Probe, to: $sink, schema: {type: string} }]`,{
-    cwd:seed, scheduler:()=>schedules.parallel(),tracer:observer,recorder,
-    code:{Probe:c=>({state:new graph.nodes.Deterministic<TSchema,unknown>(async function*(){
-      const view=c.recorder!.add_context(c.recorderNodeId ?? c.node);
+    parameters:{scheduler:()=>schedules.parallel()},
+    args:{cwd:seed,tracers:[observer],recorder,
+    code:{Probe:c=>new graph.nodes.Deterministic<TSchema,unknown>(async function*(){
+      const view=c.recorder!;
       assert.equal(view.root,recorder.root);
-      assert.equal(view,c.recorder!.add_context(c.recorderNodeId ?? c.node));
+      assert.equal(view.path,'Probe');
       view.record({kind:'probe',resource:'probe',edgeId:name,value:17,unit:'count:cases'});
       return 'recorded';
-    },c.policy)})},
+    },c.policy)}},
   });
   closeGraph = () => execution.graph.close();
   await execution.run();

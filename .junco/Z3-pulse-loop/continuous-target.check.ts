@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { digest, Publisher } from './publication.ts';
+import { acquire, current, isPrivateCampaign, next, paths, prepare, privateCampaignPaths } from './state.ts';
+import { roundSlot, seal, versionFrom } from './discovery.ts';
+import { reserveTargetAttempt, revokeTargetAttempt, targetWorkspace } from './target-attempt.ts';
+import { promotedLedger, verificationLedger } from './target-gate.ts';
+import { verifyTarget } from './target-verify.ts';
+import { admitGenerator, closeActivity, generatorReturn, offerHistory, type Offer } from './target.ts';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai';
+
+// Authority/terminal edges only. No scored proof, compiler cache, campaign state or network input.
+const dir=mkdtempSync(join(process.env.PULSE_CHECK_TMPDIR??tmpdir(),'private-target-')),repo=join(dir,'private-proof-source');
+const state=join(dir,'state'),corpus=join(dir,'corpus'),signal=new AbortController().signal;
+const git=(...args:string[])=>execFileSync('/usr/bin/git',['-c','user.name=Edge fixture','-c','user.email=edge@localhost','-c','core.hooksPath=/dev/null',...args],{cwd:repo,encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}}).trimEnd();
+const write=(dir:string,file:string,value:unknown)=>{seal(join(dir,file),value);return digest(JSON.stringify(value)+'\n');};
+let release:(()=>void)|undefined;
+try {
+  mkdirSync(repo,{mode:0o700});mkdirSync(corpus);mkdirSync(join(repo,'fstar','tools'),{recursive:true});
+  const mod='fstar/Z3Edge.fst',test='fstar/Z3EdgeTests.fst';
+  writeFileSync(join(repo,mod),'module Z3Edge\n');writeFileSync(join(repo,test),'module Z3EdgeTests\n');
+  writeFileSync(join(repo,'fstar/tools/checker_modules.json'),JSON.stringify({modules:['Z3Edge.fst'],tests:['Z3EdgeTests.fst']}));
+  git('init','--template=','-q');git('add','.');git('commit','-qm','private edge fixture');
+  const P=git('rev-parse','HEAD'),tree=git('rev-parse','HEAD^{tree}'),parent={H:P,M:P,P};git('update-ref',`refs/pulse/parents/${P}/${P}`,P,'');
+  const local=paths({Z3_PULSE_LOOP_STATE:state,Z3_PULSE_LOOP_REPO:repo,Z3_PULSE_LOOP_CORPUS:corpus,Z3_PULSE_LOOP_BASE:P});
+  release=acquire(local);await prepare(local,signal);
+  git('remote','add','unexpected',dir);await assert.rejects(privateCampaignPaths(local,parent,signal),/unbound private factory/);git('remote','remove','unexpected');
+  const p=await privateCampaignPaths(local,parent,signal);assert.equal(isPrivateCampaign(p),true);
+  assert.equal(isPrivateCampaign({...local,reviewedUpstream:P}),false);
+  const binding=join(repo,'.git','pulse-binding.json');writeFileSync(binding,JSON.stringify({private:true,head:P}));
+  assert.throws(()=>isPrivateCampaign(p));await assert.rejects(Publisher.liveBranch(p),/Wrong live publisher/);unlinkSync(binding);
+  const bootstrap=next(p),prior=join(state,'runs',String(bootstrap));
+  seal(join(prior,'result.json'),{iteration:bootstrap,ok:false,accepted_change:0,commit:null});
+  seal(join(prior,'round-verdict.json'),{iteration:bootstrap,ordinal:null,outcome:'exhausted',targetId:null,head:P});
+  const iteration=next(p);assert.deepEqual((await verificationLedger(p,iteration-1,signal,0)).entries,[]);
+  await assert.rejects(verificationLedger(p,iteration-1,signal,1),/ordinal/);
+  const run=join(state,'runs',String(iteration)),d=join(run,'discovery'); mkdirSync(d,{mode:0o700});
+  const identity='terminal edge fixture only',evaluator=digest(identity),discoveryVersion=versionFrom(identity),slot=roundSlot(P,0);
+  const header={iteration,...slot,...parent,tree,evaluator,discoveryVersion};const roundHash=write(d,'round.json',header);
+  const inputSha256=digest('input'), rule='edge',shape='fixture',id=digest(JSON.stringify([slot.cohort,inputSha256,1,1,rule,shape]));
+  const w={id,cohort:slot.cohort,path:'edge.smt2',inputSha256,checkIndex:1,unsatOrdinal:1,ruleOrStage:rule,shapeOrRepresentative:shape,representative:'edge fixture',verdict:'PARTIAL 1',pending:1,familyCount:1};
+  const selection={...slot,root:corpus,corpusPath:'.',corpusCommit:P,manifest:null,manifestSha256:null,identity,cases:[{path:w.path,sha256:inputSha256}]};
+  const selectionHash=write(d,'selection.json',selection);write(d,'selection.seal.json',{round:roundHash,selection:selectionHash});
+  const f={dir:d,header,selection,selectionHash},name='scan-00000000-0000-0000-0000-000000000001';mkdirSync(join(d,name),{mode:0o700});
+  const beforeHash=write(join(d,name),'inventory.json',{kind:'terminal fixture, not a scored scan'});write(d,'scan.json',{name,selectionHash,inventoryHash:beforeHash});
+  const hook={hook:'Z3Edge.recognize',module:mod,tests:[test],signature:'',lemma:'',contract:'',guard:'',success:'',operations:[],callers:[],reference:P,policySha256:evaluator,editForm:''};
+  const offer:Offer={iteration,ordinal:0,tree,evaluator,discoveryVersion,selectionHash,beforeHash,hooks:[hook],eligible:1,offered:[w]};
+  const offerHash=write(d,'offer.json',offer),generator=admitGenerator(f,offer);
+  const value=fauxAssistantMessage(JSON.stringify({iteration,id,hook:hook.hook,obligation:'No edit',positive:'positive control',negative:'negative control'}));
+  const proposal=generatorReturn(f,offer,'/not-executed',{taskId:generator.taskId,value});assert.ok('task' in proposal);
+  const b={...parent,iteration,evaluator,discoveryVersion,targetId:id,hook:hook.hook,offerHash,selectionHash,taskId:proposal.task.taskId};
+  const a=await reserveTargetAttempt(p,b,[mod,test],signal),grant=await targetWorkspace(a,()=>true,signal);
+  assert.deepEqual([...grant.editable].sort(),[mod,test].sort());revokeTargetAttempt(a);assert.equal(grant.active(),false);
+  const r=await verifyTarget(p,f,'/not-executed',w,a,'No edits made',undefined,undefined,signal);
+  assert.equal(r.status,'exhausted');assert.equal(r.policyValid,false);assert.equal(r.afterOut,null);assert.equal(git('rev-parse','HEAD'),P);
+  const v={iteration,ordinal:0,outcome:'exhausted' as const,targetId:id,head:P};closeActivity(f,v,1);seal(join(run,'round-verdict.json'),v);
+  seal(join(run,'result.json'),{iteration,ok:false,accepted_change:0,commit:null});next(p);
+  assert.deepEqual(offerHistory(state,{...header,iteration:current(p)},new Set([id])).get(id),{offered:1,attempts:1,exhausted:true});
+  assert.deepEqual((await verificationLedger(p,iteration,signal,1)).entries,[]);
+  seal(join(run,'private-promotion.json'),{kind:'private-regression-target',k:1});
+  await assert.rejects(verificationLedger(p,iteration,signal,1),/Unconfirmed private witness/);
+  // Rewriting a verdict cannot turn a local-only receipt into a version-two fork publication.
+  unlinkSync(join(run,'round-verdict.json'));seal(join(run,'round-verdict.json'),{...v,outcome:'verified'});
+  assert.throws(()=>promotedLedger(p,iteration),/Missing round disposition/);
+} finally {
+  release?.();const w=join(state,'worktree');if(existsSync(w))execFileSync('/usr/bin/btrfs',['subvolume','delete',w]);
+  rmSync(dir,{recursive:true,force:true});
+}

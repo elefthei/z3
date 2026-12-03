@@ -4,6 +4,7 @@ import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkStatistics, checkoutTestedTree, evaluationPaths, expectedPaths, parseDiagnostic, prCandidateFailure, validateBuildScript, validatePatch, validateRegistration, validateScope, type Analysis } from "./evaluation.ts";
+import { checkProofBodies } from "./recovery-verify.ts";
 import { paths } from "./state.ts";
 
 const want = ["regressions/proofs/a.smt2", "regressions/proofs/b.smt2"];
@@ -79,16 +80,30 @@ try {
   git(w,"init","--template=","--quiet");
   await writeFile(join(w,".git/objects/info/alternates"), git(import.meta.dir,"rev-parse","--path-format=absolute","--git-path","objects")+"\n", {flag:"wx"});
   git(w,"switch","--detach",review);
-  const p = {...paths({Z3_PULSE_LOOP_REPO:w,Z3_PULSE_LOOP_STATE:root}),reviewedUpstream:review,worktree:w};
+  const p = {...paths({Z3_PULSE_LOOP_REPO:w,Z3_PULSE_LOOP_STATE:root,FSTAR_EXE:process.env.FSTAR_EXE}),reviewedUpstream:review,worktree:w};
   const test = "fstar/Z3BvFreshTests.fst", original = await readFile(join(w,test),"utf8");
   const stage = (file:string) => git(w,"add","--",file);
   await appendFile(join(w,test),"\nlet retained_assertion () : Lemma (1 = 1) = ()\n"); stage(test);
   await validatePatch(p,review,w);
   const parent = git(w,"commit-tree",git(w,"write-tree"),"-p",review,"-m","parent with retained assertion");
   git(w,"switch","--detach",parent);
+  const inherited = await readFile(join(w,test),"utf8");
   await writeFile(join(w,test),original); stage(test);
   await assert.rejects(validatePatch(p,parent,w), /original test changed/);
+  // Unlike the tiny recovery fixture, both upstream and the parent pass the real reviewed-ancestry policy.
+  const repaired = inherited.replace("= assert_norm (extension_holds 1", "= assert (1 == 1);\n    assert_norm (extension_holds 1");
+  assert.deepEqual(await checkProofBodies(p,test,inherited,repaired,undefined,true), []);
+  await writeFile(join(w,test),repaired); stage(test);
+  const checked = {base:parent, tree:git(w,"write-tree"), files:new Set([test])};
+  await validatePatch(p,parent,w,checked);
+  await assert.rejects(validatePatch(p,parent,w), /original test changed/);
+  await assert.rejects(validatePatch(p,parent,w,{...checked,tree:git(w,"rev-parse","HEAD^{tree}")}), /staged proof differs/);
+  const badParent = git(w,"commit-tree",checked.tree,"-p",parent,"-m","body edit already on the fork");
+  git(w,"switch","--detach",badParent);
+  await writeFile(join(w,test),inherited); stage(test);
+  await assert.rejects(validatePatch(p,badParent,w,{...checked,base:badParent,tree:git(w,"write-tree")}), /original test changed/);
   git(w,"restore","--source=HEAD","--staged","--worktree","--",test);
+  git(w,"switch","--detach",parent);
 
   const build = "fstar/tools/build_ocaml_checker.ps1", modules = "fstar/tools/checker_modules.json", newFile = "fstar/Z3PolicyFixture.fst";
   await writeFile(join(w,newFile),"module Z3PolicyFixture\nlet n = 1\n"); stage(newFile);

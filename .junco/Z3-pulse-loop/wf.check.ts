@@ -1,14 +1,17 @@
 // Model-free checks, with a fresh private Btrfs seed rather than the service worktree.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { schedules, syntax } from 'junco';
 import { type Analysis, analyticsMarkdown, judge, metrics, pickItem, refreshQueue } from './evaluation.ts';
-import { ladder, makePublishTool, openCollection, parseMode } from './wf.ts';
+import { graphHash, ladder, makePublishTool, openCollection, parkCampaign, parseMode, readGraphRun, writeCompletion } from './wf.ts';
 import { checkPublisherParent } from './publication.check.ts';
 import { checkPublication } from './publication.integration.check.ts';
 import { checkClaims } from './claims.check.ts';
+import { checkRecoveryDiagnostic } from './recovery.check.ts';
+import { checkRecoveryProof } from './recovery-verify.check.ts';
+import { checkCheckpointCompiler } from './checkpoint-fstar.check.ts';
 import { paths } from './state.ts';
 import { checkState } from './state.check.ts';
 import './evaluation.check.ts';
@@ -18,13 +21,53 @@ for (const args of [['--publish-pr=7'],['--allow-paid','--publish-pr=0'],['--all
 assert.equal(parseMode(['--allow-paid','--publish-pr=7'],true),undefined);
 assert.equal(parseMode(['--allow-paid','--publish-pr=7'],false)?.pr,7);
 assert.equal(parseMode(['--allow-paid'],false)?.pr,undefined);
+const recovery = '--recover-proof-pr=7', paid = '--allow-paid';
+const branch = '--publish-branch=feat/fstar-proofs-junco';
+const stop = new AbortController(), parkedEvents: string[] = [];
+let stopped = false;
+const parked = parkCampaign('fixture conflict', {
+  record: event => { if (event.kind === 'probe') parkedEvents.push(String(event.edgeId)); },
+  flush: async () => { parkedEvents.push('flush'); },
+},stop.signal).then(() => { stopped = true; });
+await Promise.resolve();
+assert.deepEqual(parkedEvents,['campaign_parked','flush']); assert.equal(stopped,false);
+stop.abort(); await parked; assert.equal(stopped,true);
+assert.equal(parseMode([paid,branch],false)?.branch,true);
+assert.equal(parseMode([paid,branch],true),undefined);
+for (const args of [[branch],[paid,branch,branch],[paid,branch,recovery],[paid,branch,'--publish-pr=7'],[paid,branch,'--once'],[paid,branch,'--prepare'],[paid,'--publish-branch=master'],[paid,'--publish-branch=']]) assert.equal(parseMode(args,false),undefined);
+for (const args of [[recovery],[paid,'--recover-proof-pr'],[paid,'--recover-proof-pr='],[paid,'--recover-proof-pr=0'],[paid,'--recover-proof-pr=07'],[paid,'--recover-proof-pr=-7'],[paid,'--recover-proof-pr=9007199254740992'],[paid,recovery,recovery],[paid,recovery,'--recover-proof-pr=8'],[paid,recovery,'--publish-pr=7'],[paid,recovery,'--once'],[paid,recovery,'--prepare'],[paid,recovery,'--unknown']]) assert.equal(parseMode(args,false),undefined);
+assert.equal(parseMode([paid,recovery],true),undefined);
+assert.deepEqual(parseMode([paid,recovery],false),{pr:undefined,prepareOnly:false,once:false,recoverPr:7});
+const wrongMode=spawnSync(process.execPath,['run','loop',paid,recovery],{cwd:import.meta.dir,env:{PATH:process.env.PATH},stdio:'pipe',timeout:10_000});
+assert.ok(!wrongMode.error && wrongMode.status!==null && wrongMode.status!==0,'private factory must reject legacy recovery arguments');
 process.umask(0o077);
 await checkPublisherParent();
 await checkPublication();
 await checkClaims();
-const disabled = makePublishTool({paths:paths(), sha:'', iteration:0});
+await checkRecoveryDiagnostic();
+await checkRecoveryProof();
+await checkCheckpointCompiler();
+const disabled = makePublishTool(()=>({paths:paths(), sha:'', iteration:0}));
 await assert.rejects(disabled.execute('local',{},undefined), /No verified publication task/);
-await syntax.resolveAgents(syntax.parse(await readFile(new URL('./wf.yml',import.meta.url),'utf8')), { cwd: import.meta.dir, tools:{publish_verified:disabled} });
+const document = syntax.parse(await readFile(new URL('./wf.yml',import.meta.url),'utf8'),{sourceName:'wf.yml'});
+const roles = await syntax.resolveAgents(document,{cwd:import.meta.dir});
+assert.deepEqual(roles.map(role=>role.path).sort(),['Developer','Leader','ProofAuthor']);
+for (const [name,node] of Object.entries(document.graph.nodes)) assert.equal(node.repeat,100,`${name} admission limit`);
+const {Regress,ProofAuthor,Checkpoint} = document.graph.nodes;
+assert.deepEqual(Object.keys(document.graph.nodes).sort(),['Analytics','Checkpoint','Developer','Leader','ProofAuthor','Record','Regress']);
+assert.ok(ProofAuthor?.kind === 'agent' && Checkpoint?.kind === 'code' && Regress?.kind === 'code');
+assert.deepEqual(document.graph.source?.routes,{start:['$source~>Checkpoint']});
+assert.equal(document.graph.sink?.returns,'Regress');
+assert.equal(ProofAuthor.trigger,'Checkpoint~>ProofAuthor');
+assert.deepEqual(Checkpoint.trigger,{any:['$source~>Checkpoint','author-settled','developer-authored','Analytics~>Checkpoint']});
+assert.deepEqual(Regress.trigger,{any:['Checkpoint~>Regress','checkpoint-settled','record-settled']});
+const edges = new Map(document.graph.edges?.map(e=>[e.id ?? `${e.from}${e.kind==='message'?'~>':'->'}${e.to}`,e]));
+assert.deepEqual([...edges.keys()].sort(),['$source~>Checkpoint','Analytics~>Checkpoint','Analytics~>Developer','Analytics~>Leader','Analytics~>Record',
+  'Checkpoint~>ProofAuthor','Checkpoint~>Regress','Leader->Developer','Record~>Leader','Regress->$sink','Regress~>Analytics',
+  'author-settled','checkpoint-settled','developer-authored','leader-settled','record-settled','verify-settled'].sort());
+for (const [edge,from,to,on] of [['author-settled','ProofAuthor','Checkpoint','return'],['checkpoint-settled','Checkpoint','Regress',undefined]] as const) {
+  const link=edges.get(edge); assert.deepEqual([link?.from,link?.to,link?.kind,link?.on],[from,to,'message',on]);
+}
 
 const run = (over: Partial<Analysis> = {}): Analysis => ({
   sha: "abc", buildOk: true, tested: 4, counts: { ACCEPT: 1, PARTIAL: 2, REJECT: 1 }, pending: 7, proofNodes: 100, checkMs: 300, solveMs: 50,
@@ -69,6 +112,28 @@ assert.match(analyticsMarkdown(before, improved), /\| proof_steps_pending \| 7 \
 const root = await mkdtemp(join(process.env.PULSE_CHECK_TMPDIR ?? '/btrfs', 'pulse-check-'));
 const seed = join(root,'seed'), home = join(root,'home');
 await mkdir(home);
+const hash = graphHash(document), measurement = await mkdtemp(join(root,'measurement-'));
+const stale = graphHash({...document,graph:{...document.graph,nodes:{...document.graph.nodes,
+  ProofAuthor:{...ProofAuthor,system:'unbound measurement role'}}}});
+assert.notEqual(stale,hash);
+await writeFile(join(measurement,'request.json'),JSON.stringify({version:1,nonce:'fixture',expectedGraphHash:stale}));
+const refused = spawnSync(process.execPath,['run','wf.ts','--once','--allow-paid'],{cwd:import.meta.dir,encoding:'utf8',
+  env:{HOME:home,PATH:process.env.PATH,JUNCO_GRAPH_RUN_DIR:measurement,Z3_PULSE_LOOP_EXPECT_ITEM:'fixture',Z3_PULSE_LOOP_STATE:join(root,'unused-state')}});
+assert.equal(refused.status,78); assert.match(refused.stderr,/Measurement requires the nonce-bound graph/);
+await assert.rejects(readFile(join(measurement,'completion.json')),{code:'ENOENT'});
+await writeFile(join(measurement,'request.json'),JSON.stringify({version:1,nonce:'effective-fixture',expectedGraphHash:hash}));
+const priorRunDir = process.env.JUNCO_GRAPH_RUN_DIR;
+try {
+  process.env.JUNCO_GRAPH_RUN_DIR = measurement;
+  const run = await readGraphRun();
+  assert.ok(run); assert.equal(run.expectedGraphHash,hash);
+  await writeCompletion(run,hash,{tested:242});
+} finally {
+  if (priorRunDir === undefined) delete process.env.JUNCO_GRAPH_RUN_DIR;
+  else process.env.JUNCO_GRAPH_RUN_DIR = priorRunDir;
+}
+assert.deepEqual(JSON.parse(await readFile(join(measurement,'completion.json'),'utf8')),
+  {version:1,nonce:'effective-fixture',terminal:true,graphHash:hash,metrics:{tested:242}});
 await checkState(root);
 execFileSync('btrfs',['subvolume','create',seed],{stdio:'ignore'});
 try {
@@ -83,7 +148,7 @@ try {
       assert.equal(result.content.map(x=>x.type==='text'?x.text:'').join('').trim(),'1800');
     } finally { await binding.close(); }
   } finally { await collection.close(); }
-  const env = { PATH:process.env.PATH, HOME:home, LANG:'C.UTF-8', PULSE_CHECK_TMPDIR:root, ...(process.env.PULSE_CHECK_GRAFANA ? {PULSE_CHECK_GRAFANA:process.env.PULSE_CHECK_GRAFANA}: {}) };
+  const env = { PATH:process.env.PATH, HOME:home, LANG:'C.UTF-8', PULSE_CHECK_TMPDIR:root, FSTAR_EXE:process.env.FSTAR_EXE, ...(process.env.PULSE_CHECK_GRAFANA ? {PULSE_CHECK_GRAFANA:process.env.PULSE_CHECK_GRAFANA}: {}) };
   for (const check of ['wiring.check.ts','telemetry.check.ts']) {
     execFileSync(process.execPath,['run',check,seed,root],{cwd:import.meta.dir,env,stdio:'inherit'});
   }

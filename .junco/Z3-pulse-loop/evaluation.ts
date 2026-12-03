@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
-import { closeSync, createReadStream, openSync } from "node:fs";
+import { closeSync, createReadStream, openSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { cpus, homedir } from "node:os";
-import { join, resolve } from "node:path";
-import type { Paths } from "./state.ts";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { evidenceBytes, isPrivateCampaign, ownedDirectory, saveEvidence, type Paths } from "./state.ts";
+import { Publisher, oid, type Parent } from "./publication.ts";
+import { checkParentHelperNames, checkProofBodies, pinnedProofParser } from "./recovery-verify.ts";
+import { driverPath, fstarCheckpointTimeoutMs, FstarCheckpointTimeout, timeoutExe, withCheckpointCompiler } from "./checkpoint-fstar.ts";
+import { ownGroup, type OwnedGroup } from "./process-group.ts";
+export { FstarCheckpointTimeout };
 
 const PIN = "b188ff772b94fd5ac51ca97efffdd368e64df151";
 const CORPUS_PIN = "91c60596fd6a43de189a1ccba8080a3b48797537";
@@ -36,20 +41,43 @@ export type Analysis = {
 export type Item = { id: string; kind: keyof typeof KIND_RANK; title: string; detail: string; cases: string[]; weight: number; attempts: number; status: "open"; notes: string[] };
 export type Queue = { items: Item[] };
 type Result = { code: number; stdout: string; stderr: string };
-export type Run = (cmd: string[], o: { cwd: string; log?: string; env?: Record<string, string>; signal?: AbortSignal; timeoutMs?: number }) => Promise<Result>;
+export type Run = (cmd: string[], o: { cwd: string; log?: string; env?: Record<string, string>; signal?: AbortSignal; timeoutMs?: number; onStderr?: (chunk: string) => void }) => Promise<Result>;
 const PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const env = () => ({ PATH, HOME: homedir(), LC_ALL: "C", OPAMROOT: process.env.OPAMROOT ?? join(homedir(), ".opam"), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" });
+async function observeStderr(stream: ReadableStream<Uint8Array>, fd: number | undefined, observe: (chunk: string) => void) {
+  const decoder = new TextDecoder();
+  let result = "";
+  for await (const bytes of stream) {
+    if (fd !== undefined) writeFileSync(fd, bytes);
+    const text = decoder.decode(bytes, {stream:true});
+    if (text) observe(text);
+    if (fd === undefined) result += text;
+  }
+  const tail = decoder.decode();
+  if (tail) observe(tail);
+  return fd === undefined ? result + tail : "";
+}
 export const sh: Run = async (cmd, o) => {
   o.signal?.throwIfAborted();
   const fd = o.log === undefined ? undefined : openSync(o.log, "wx", 0o600);
   try {
-    const child = Bun.spawn(cmd, { cwd: o.cwd, detached: true, stdin: "ignore", stdout: fd ?? "pipe", stderr: fd ?? "pipe", env: { ...env(), ...o.env } });
-    const kill = () => { try { process.kill(-child.pid, "SIGKILL"); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e; } };
+    // Don't let a short-lived leader exit (and its PID be reused) before pinning its group.
+    const child = Bun.spawn(["/bin/sh","-c",'read -r go && [ "$go" = go ] && exec "$@" </dev/null',"pulse-run",...cmd], {
+      cwd: o.cwd, detached: true, stdin: "pipe", stdout: fd ?? "pipe", stderr: o.onStderr ? "pipe" : fd ?? "pipe", env: { ...env(), ...o.env },
+    });
+    let group: OwnedGroup | undefined;
+    try { group = ownGroup(child.pid); child.stdin.write("go\n"); await child.stdin.end(); }
+    catch (e) { child.kill("SIGKILL"); await child.exited; await group?.close(); throw e; }
+    const { kill } = group;
     o.signal?.addEventListener("abort", kill, { once: true });
     if (o.signal?.aborted) kill();
     const timer = o.timeoutMs === undefined ? undefined : setTimeout(kill, o.timeoutMs);
+    const joined = child.exited.finally(group.close);
     try {
-      const [code, stdout, stderr] = await Promise.all([child.exited, fd === undefined ? new Response(child.stdout as ReadableStream).text() : "", fd === undefined ? new Response(child.stderr as ReadableStream).text() : ""]);
+      const errors = child.stderr as ReadableStream<Uint8Array>;
+      const [code, stdout, stderr] = await Promise.all([joined, fd === undefined ? new Response(child.stdout as ReadableStream).text() : "",
+        o.onStderr ? observeStderr(errors, fd, o.onStderr) : fd === undefined ? new Response(errors).text() : ""])
+        .catch(async error => { kill(); await joined; throw error; });
       o.signal?.throwIfAborted();
       return { code, stdout, stderr };
     } finally { clearTimeout(timer); o.signal?.removeEventListener("abort", kill); }
@@ -75,7 +103,7 @@ const exists = async (path: string) => lstat(path).then(() => true, (e: NodeJS.E
 const regular = async (path: string) => requireThat((await lstat(path)).isFile() && await realpath(path) === resolve(path), `not a regular non-symlink file: ${path}`);
 const cleanCmd = (cmd: string[], extra: Record<string, string> = {}) => ["/usr/bin/env", "-i", ...Object.entries({ ...env(), ...extra }).map(([k,v]) => `${k}=${v}`), ...cmd];
 const opam = (p: Paths, ...cmd: string[]) => ["/usr/bin/opam", "exec", `--switch=${p.opamSwitch}`, "--", ...cmd];
-const jobs = () => Math.min(64, cpus().length);
+const BUILD_JOBS = 8;
 const expectedPaths = (actual: string[], wanted: string[]) => requireThat(Array.isArray(actual) && new Set(actual).size === wanted.length && actual.length === wanted.length && actual.every((path, i) => wanted[i] === path), "missing, repeated or out-of-order corpus case");
 
 // Compare the PowerShell program outside the three literal arrays byte-for-byte. Inside,
@@ -151,46 +179,94 @@ function appendedTest(file: string, original: string, candidate: string) {
   return candidate.startsWith(original) && (file.endsWith(".ml") ? /^\s*;;\s+let\b/.test(suffix) : /^\s*\nlet\s+\w/.test(suffix));
 }
 
-async function prProtected(p: Paths, root: string, tree: string, base: string, upstream: string) {
+type CheckedTests = { base: string; tree: string; files: ReadonlySet<string> };
+const forkAuthority = Symbol("bound fork test policy");
+type ForkPaths = Paths & { [forkAuthority]?: { pub: Publisher; parent: Readonly<Parent> } };
+async function boundFork(p: Paths, pub: Publisher, parent: Parent, signal?: AbortSignal) {
+  requireThat(pub instanceof Publisher && pub.pr === null && pub.repo === p.repo && pub.state === p.state,
+    "unbound fork verifier");
+  requireThat(!(ownedDirectory(pub.state,true).mode & 0o077) && !(ownedDirectory(pub.repo,true).mode & 0o077), "untrusted fork verifier root");
+  ownedDirectory(join(pub.repo,".git"),true);
+  const b = await pub.binding();
+  requireThat(b.seed === p.base && b.head === oid(parent.H) &&
+    await pub.text(["rev-parse", `refs/pulse/parents/${parent.H}/${oid(parent.M)}`], pub.repo, signal) === oid(parent.P),
+    "stale fork binding or retained parent");
+}
+/** Explicit fork authority survives the evaluator's worktree copies, but never comes from disk or a flag. */
+export async function forkPaths(p: Paths, pub: Publisher, parent: Parent, signal?: AbortSignal): Promise<Paths> {
+  await boundFork(p, pub, parent, signal);
+  const paths: ForkPaths = { ...p, reviewedUpstream: parent.M, [forkAuthority]: {pub, parent: Object.freeze({...parent})} };
+  return paths;
+}
+async function prProtected(p: ForkPaths, root: string, tree: string, base: string, upstream: string, checked?: ReadonlySet<string>, signal?: AbortSignal) {
   requireThat(OID.test(upstream) && OID.test(base), "invalid protected upstream/feature parent");
   await git(p.repo, "merge-base", "--is-ancestor", REVIEW, upstream);
   await git(p.repo, "merge-base", "--is-ancestor", upstream, base);
+  const fork = p[forkAuthority];
+  const checkBothTrees = !!fork || isPrivateCampaign(p);
+  if (fork) {
+    // verifyRecovery uses its private reservation as cwd/state for tools.
+    requireThat((p.state === fork.pub.state || p.state.startsWith(fork.pub.state + "/") && await realpath(p.state) === p.state) &&
+      upstream === fork.parent.M && (base === fork.parent.P ||
+        base === upstream && tree === (await git(p.repo,"rev-parse",`${upstream}^{tree}`)).trim()), "fork verifier paths differ from retained parent");
+    await boundFork({...p, state:fork.pub.state}, fork.pub, fork.parent, signal);
+  }
   const immutableTools = [SCOPE, HARNESS, ".github/scripts/install-pulse-checker-toolchains.sh", ".github/workflows/pulse-checker-build.yml"];
   await git(p.repo, "diff", "--quiet", "--no-ext-diff", "--no-textconv", REVIEW, upstream, "--", ...immutableTools);
-  const candidate = await lsTree(root, tree, "fstar");
-  const script = await blob(root, tree, BUILD), manifest = await blob(root, tree, MODULES);
+  const candidate = await lsTree(root, tree, "fstar"), parent = await lsTree(root, base, "fstar");
+  const proofChecks: {repo:string;rev:string;file:string;before:string;after:string}[] = [];
   // Inspect the authenticated upstream build language before accepting it as a reference.
   const official = await lsTree(p.repo, upstream, "fstar"), reviewed = await lsTree(p.repo, REVIEW, "fstar");
   validateRegistration(await blob(p.repo, REVIEW, MODULES), await blob(p.repo, upstream, MODULES),
     await blob(p.repo, REVIEW, BUILD), await blob(p.repo, upstream, BUILD), new Set([...official.keys()].filter(k => !reviewed.has(k))));
-  async function compare(repo: string, rev: string, ref: Map<string,string>) {
-    const added = new Set([...candidate.keys()].filter(k => !ref.has(k)));
+  async function compare(repo: string, rev: string, ref: Map<string,string>, to: string, target: Map<string,string>) {
+    const added = new Set([...target.keys()].filter(k => !ref.has(k)));
     const original = await blob(repo, rev, MODULES);
-    const lists = validateRegistration(original, manifest, await blob(repo, rev, BUILD), script, added);
+    const lists = validateRegistration(original, await blob(root,to,MODULES), await blob(repo, rev, BUILD), await blob(root,to,BUILD), added);
     const tests = new Set(scopeManifest(original).tests.map(n => `fstar/${n}`));
     const registered = new Set([...lists.modules, ...lists.testModules].map(n => `fstar/${n}`));
-    for (const file of registered) requireThat(candidate.get(file)?.startsWith("100644 blob "), `missing or non-regular registered module: ${file}`);
+    for (const file of registered) requireThat(target.get(file)?.startsWith("100644 blob "), `missing or non-regular registered module: ${file}`);
     for (const file of added) {
       requireThat(!guardedPath(file) || registered.has(file), `unverified evaluator/runtime file: ${file}`);
       if (!/^fstar\/Z3[^/]*\.fst$/i.test(file)) continue;
       const name = file.slice(6, -4).toLowerCase();
-      requireThat(registered.has(file) && ![...candidate.keys()].some(k => k !== file &&
+      requireThat(registered.has(file) && ![...target.keys()].some(k => k !== file &&
         [file.toLowerCase(), `fstar/${name}.fsti`, `fstar/ocaml_runtime/${name}.ml`].includes(k.toLowerCase())), `unregistered or shadowing module: ${file}`);
     }
     for (const [file, entry] of ref) {
-      if ((!guardedPath(file) && !tests.has(file)) || candidate.get(file) === entry) continue;
-      requireThat(entry.startsWith("100644 blob ") && candidate.get(file)?.startsWith("100644 blob "), `protected file removed or mode changed: ${file}`);
+      const inherited = !checkBothTrees && ref === official && checked?.has(file), actual = (inherited ? parent : target).get(file);
+      if ((!guardedPath(file) && !tests.has(file)) || actual === entry) continue;
+      requireThat(entry.startsWith("100644 blob ") && actual?.startsWith("100644 blob "), `protected file removed or mode changed: ${file}`);
       if (file === MODULES || file === BUILD) continue;
-      requireThat((tests.has(file) || protectedTest(file)) && appendedTest(file, await blob(repo, rev, file), await blob(root, tree, file)), `protected evaluator or original test changed: ${file}`);
+      if (!checkBothTrees && ref === parent && tests.has(file) && checked?.has(file)) continue;
+      requireThat((tests.has(file) || protectedTest(file)) && (!checkBothTrees || file.endsWith(".fst")), `protected evaluator or original test changed: ${file}`);
+      const before = await blob(repo, rev, file), after = await blob(root, inherited ? base : to, file);
+      if (appendedTest(file, before, after)) continue;
+      requireThat(checkBothTrees && tests.has(file) && /^fstar\/Z3\w+\.fst$/.test(file), `protected evaluator or original test changed: ${file}`);
+      proofChecks.push({repo,rev,file,before,after});
     }
     return lists;
   }
-  await compare(p.repo, upstream, official);
-  return compare(root, base, await lsTree(root, base, "fstar"));
+  if (checkBothTrees) {
+    // The shallow verifier need not have M. Compare entries from their respective object databases.
+    const protectedAt = await lsTree(p.repo, upstream, ...immutableTools);
+    for (const to of new Set([base,tree])) {
+      const actual = await lsTree(root, to, ...immutableTools);
+      for (const path of immutableTools) requireThat(protectedAt.has(path) && actual.get(path) === protectedAt.get(path), `protected evaluator changed: ${path}`);
+    }
+    await compare(p.repo, upstream, official, base, parent);
+  } else await compare(p.repo, upstream, official, tree, candidate);
+  const lists = await compare(root, base, parent, tree, candidate);
+  if (proofChecks.length) await pinnedProofParser(p);
+  for (const {repo,rev,file,before,after} of proofChecks) {
+    const names = await checkProofBodies({...p,worktree:root}, file, before, after, signal, true);
+    await checkParentHelperNames(repo, rev, names, signal);
+  }
+  return lists;
 }
 
-async function checkProtected(p: Paths, root: string, tree: string, base: string) {
-  if (p.reviewedUpstream !== undefined) return prProtected(p, root, tree, base, p.reviewedUpstream);
+async function checkProtected(p: Paths, root: string, tree: string, base: string, checked?: ReadonlySet<string>, signal?: AbortSignal) {
+  if (p.reviewedUpstream !== undefined) return prProtected(p, root, tree, base, p.reviewedUpstream, checked, signal);
   const pinned = await lsTree(p.repo, PIN, "fstar"), candidate = await lsTree(root, tree, "fstar"), prior = await lsTree(root, base, "fstar");
   const script = await blob(root, tree, BUILD);
   const lists = validateBuildScript(await blob(p.repo, PIN, BUILD), script, new Set([...candidate.keys()].filter(n => !pinned.has(n))));
@@ -207,12 +283,14 @@ async function checkProtected(p: Paths, root: string, tree: string, base: string
   }
   return lists;
 }
-export async function validatePatch(p: Paths, base: string, verifiedCheckout: string): Promise<void> {
+export async function validatePatch(p: Paths, base: string, verifiedCheckout: string, checked?: CheckedTests, signal?: AbortSignal): Promise<void> {
   const root = verifiedCheckout;
   requireThat(/^[0-9a-f]{40}$/.test(base) && (await git(root, "rev-parse", "HEAD")).trim() === base, "wrong captured base");
   await git(root, "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--");
   requireThat(!(await git(root, "ls-files", "--others", "-z")), "unexpected unstaged/ignored file in captured checkout");
-  const tree = (await git(root, "write-tree")).trim(), lists = await checkProtected(p, root, tree, base);
+  const tree = (await git(root, "write-tree")).trim();
+  requireThat(!checked || p.reviewedUpstream !== undefined && checked.base === base && checked.tree === tree, "staged proof differs from privately checked tests");
+  const lists = await checkProtected(p, root, tree, base, checked?.files, signal);
   const entries = nul(await git(root, "diff-tree", "-r", "--no-renames", "--raw", "-z", base, tree));
   for (let i = 0; i < entries.length; i += 2) {
     const [oldMode, newMode,,,status] = entries[i]!.slice(1).split(" "), file = entries[i+1]!;
@@ -220,7 +298,8 @@ export async function validatePatch(p: Paths, base: string, verifiedCheckout: st
     if (file === BUILD || (p.reviewedUpstream !== undefined && file === MODULES)) continue;
     if (/^src\/(?!test\/)[\w./-]+\.(?:cpp|h)$/.test(file)) continue;
     if (protectedTest(file) && status === "M") {
-      requireThat((file.endsWith(".ml") || lists.testModules.includes(file.slice(6))) && appendedTest(file, await blob(root, base, file), await blob(root, tree, file)), `original assertions must remain intact: ${file}`);
+      requireThat((file.endsWith(".ml") || lists.testModules.includes(file.slice(6))) &&
+        (p.reviewedUpstream !== undefined || appendedTest(file, await blob(root, base, file), await blob(root, tree, file))), `original assertions must remain intact: ${file}`);
     } else {
       const module = file.slice("fstar/".length);
       requireThat(/^fstar\/Z3[A-Za-z0-9_]+\.fst$/.test(file) && [...lists.modules, ...lists.testModules].includes(module), `protected evaluator or non-verified source: ${file}`);
@@ -248,6 +327,7 @@ export async function evaluatorIdentity(p: Paths, signal?: AbortSignal): Promise
 }
 async function readInputs(p: Paths, signal?: AbortSignal): Promise<Inputs> {
   signal?.throwIfAborted();
+  requireThat(isAbsolute(p.fstarExe), "Pinned F* must use an absolute executable path");
   requireThat(p.maxCases === 0, "complete Pulse CI evaluation requires --max-cases 0");
   requireThat(/^[A-Za-z0-9_.-]+$/.test(p.opamSwitch), "invalid opam switch name");
   requireThat(await realpath(p.corpus) === resolve(p.corpus) && (await git(p.corpus, "rev-parse", "HEAD")).trim() === CORPUS_PIN && !(await git(p.corpus, "status", "--porcelain", "--untracked-files=all")), "corpus must be the clean pinned z3test checkout");
@@ -291,15 +371,22 @@ async function readInputs(p: Paths, signal?: AbortSignal): Promise<Inputs> {
   const fstar = await must([p.fstarExe, "--version"], { cwd, signal });
   requireThat(pr ? /^F\* 2026\.10\.25$/m.test(fstar) && /^commit=362e792b3aa882f1766b95c7450e3fe63081163d$/m.test(fstar)
     : /^F\* 2026\.09\.27$/m.test(fstar) && /^commit=7deb38a27c86990664c6b41e4b6093597acdebd4$/m.test(fstar), "wrong pinned F* compiler");
+  const timeoutVersion = await must([timeoutExe, "--version"], { cwd, signal });
+  requireThat(/^timeout \(GNU coreutils\) /m.test(timeoutVersion), "GNU timeout is required for F* checkpoints");
   const identity = {
     ...(pr && { policy: "upstream-pr-v1", upstream: p.reviewedUpstream, parent: sha, harnessBlob: PR_HARNESS,
+      rulePolicySha256: await fileHash(join(import.meta.dir, "rule-edit.ts")), proofPolicySha256: await fileHash(join(import.meta.dir, "recovery-verify.ts")),
+      failurePolicySha256: await fileHash(join(import.meta.dir, "recovery.ts")),
       upstreamBuild: (await git(p.repo, "rev-parse", `${p.reviewedUpstream}:${BUILD}`)).trim(),
       upstreamScope: (await git(p.repo, "rev-parse", `${p.reviewedUpstream}:${SCOPE}`)).trim(),
       parentManifest: (await git(p.worktree, "rev-parse", `${sha}:${MODULES}`)).trim(),
       parentBuild: (await git(p.worktree, "rev-parse", `${sha}:${BUILD}`)).trim() }),
     protectedCommit: reference, harnessSha256, evaluationSha256: await fileHash(import.meta.path),
+    fstarCheckpointTimeoutMs, checkpointDriverSha256: await fileHash(driverPath),
+    groupDriverSha256: await fileHash(join(import.meta.dir, "process-group.ts")), measuredRunnerSha256: await fileHash(join(import.meta.dir, "collection-runner.ts")),
+    timeoutExe, timeoutSha256: await fileHash(timeoutExe), timeoutVersion,
     corpusCommit: CORPUS_PIN, manifestSha256: MANIFEST, suites: CORPORA, corpora, maxCases: p.maxCases,
-    solverTimeoutMs: SOLVER_BUDGET_MS, caseTimeoutS: CASE_BUDGET_S, diagnosticTimeoutS: DIAGNOSTIC_BUDGET_S, buildJobs: jobs(),
+    solverTimeoutMs: SOLVER_BUDGET_MS, caseTimeoutS: CASE_BUDGET_S, diagnosticTimeoutS: DIAGNOSTIC_BUDGET_S, buildJobs: BUILD_JOBS,
     fstar, fstarSha256, opamSwitch: p.opamSwitch, toolchain,
   };
   return { sha, tree, evaluator: hash(JSON.stringify(identity)), harness, corpora, identity };
@@ -340,25 +427,87 @@ async function scopeEvidence(p: Paths, out: string, tree: string, source: string
   return { scope_sha256: await fileHash(path), native_tests_sha256: await fileHash(join(p.checkerDir, "native-tests")) };
 }
 
-async function execute(p: Paths, out: string, input: Inputs, signal: AbortSignal | undefined, run: Run) {
+/** Reconstruct a native red inventory from its bytes. No checkout, reservation or marker is created here. */
+export async function failedBuildEvidence(out: string, sha: string, tree: string, upstream: string, evaluator: string, cleanParent: boolean) {
+  requireConfig(!(ownedDirectory(out,true).mode & 0o077), "failed build output is not private");
+  const artifacts: Record<string,string> = {};
+  const take = (key:string) => {const bytes = evidenceBytes(join(out,key)); artifacts[key] = hash(bytes); return bytes;};
+  const build = JSON.parse(take("build.json").toString()), id = JSON.parse(take("evaluator.json").toString());
+  requireConfig(build.sha === oid(sha) && build.tree === oid(tree) && build.evaluator === evaluator &&
+    Number.isInteger(build.exit_code) && build.exit_code > 0 && build.exit_code < 128 &&
+    (!cleanParent || build.source_sha === sha), "not a failed native build of the retained source");
+  requireConfig(hash(JSON.stringify(id)) === evaluator && id.parent === sha && id.upstream === oid(upstream) &&
+    id.policy === "upstream-pr-v1" && id.protectedCommit === REVIEW && id.harnessBlob === PR_HARNESS &&
+    id.harnessSha256 === PR_HARNESS_HASH && id.fstarSha256 === PR_FSTAR_HASH, "failed evaluator/toolchain identity changed");
+  const log = take("build.log");
+  take("run_checker_regressions.py");
+  requireConfig(artifacts["build.log"] === build.build_log_sha256 && artifacts["run_checker_regressions.py"] === PR_HARNESS_HASH,
+    "failed build log or pinned regression harness changed");
+  const entries = await readdir(out);
+  requireConfig(!entries.some(n => ["complete.json","evidence.json","diagnostics.json"].includes(n) ||
+    CORPORA.some(c => n === c.name || n.startsWith(c.name + "."))), "failed build has green or case evidence");
+  if (basename(dirname(out)) === evaluator && /^attempt-[A-Za-z0-9]+$/.test(basename(out)))
+    requireConfig(!await exists(join(dirname(out),"complete.json")), "failed baseline has a completion marker");
+  const source = oid(build.source_sha), root = join(out,"source");
+  ownedDirectory(root,true); ownedDirectory(join(root,".git"),true);
+  requireConfig((await git(root,"rev-parse","--show-toplevel","--absolute-git-dir","HEAD","HEAD^{tree}")).trimEnd() ===
+    [root,join(root,".git"),source,tree].join("\n") && (source === sha || (await git(root,"rev-parse","HEAD^")).trimEnd() === sha) &&
+    !(await git(root,"status","--porcelain","--untracked-files=all")) && !nul(await git(root,"ls-files","-v","-z")).some(s => !s.startsWith("H ")),
+    "failed build checkout is not the unchanged tested source");
+  const text = log.toString(), plain = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g,"");
+  const first = /^\* Error \d+ at (Z3\w+\.fst)\(/m.exec(plain), module = first?.[1];
+  // Configuration failures have no selected compiler obligation. They never authorize recovery.
+  if (!module || !first) return undefined;
+  const {modules,tests} = scopeManifest(await blob(root, tree, MODULES));
+  const failed = tests.includes(module) ? "F*/Pulse regressions failed: " : "F* verification failed: ";
+  const invoked = [...plain.slice(0,first.index).matchAll(/^Verifying (\S+)\s*$/gm)].at(-1)?.[1];
+  if (invoked !== module || !plain.slice(first.index).split(/\r?\n/).some(line =>
+      line.replace(/^\s*\|?\s*/,"").trimEnd() === failed + module)) return undefined;
+  const scope = JSON.parse(take("scope-ocaml.json").toString());
+  validateScope(scope,modules,tests,source,id.fstar);
+  requireConfig(scope.selected_modules.includes(module), "failed proof was not selected for native verification");
+  const file = `fstar/${module}`, bytes = take(`source/${file}`);
+  const object = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  requireConfig((await lsTree(root,tree,file)).get(file) === `100644 blob ${object}`, "failed proof source differs from immutable tree");
+  return {file,source:bytes.toString(),log:text,inventory:JSON.stringify(artifacts,null,2)+"\n"};
+}
+
+async function execute(p: Paths, out: string, input: Inputs, signal: AbortSignal | undefined, run: Run, cache?: string, checked?: CheckedTests) {
   await mkdir(out, { recursive: true, mode: 0o700 });
   requireThat(!(await readdir(out)).length && await realpath(out) === resolve(out), `refusing nonempty or aliased evidence directory: ${out}`);
   const pr = p.reviewedUpstream !== undefined;
-  if (pr && input.tree !== (await git(p.worktree, "rev-parse", `${input.sha}^{tree}`)).trim()) await validatePatch(p, input.sha, p.worktree);
-  else await checkProtected(p, p.worktree, input.tree, input.sha).catch(configurationFailure);
+  if (pr && input.tree !== (await git(p.worktree, "rev-parse", `${input.sha}^{tree}`)).trim()) await validatePatch(p, input.sha, p.worktree, checked, signal);
+  else await checkProtected(p, p.worktree, input.tree, input.sha, undefined, signal).catch(configurationFailure);
   const source = pr ? await checkoutTestedTree(p, out, input) : input.sha;
   p = evaluationPaths(p, out);
+  if (cache && await exists(cache)) await must(["/bin/cp", "-a", "--reflink=auto", "--", cache, p.fstarCache], {cwd:out, signal});
   const start = Date.now(), harness = join(out, "run_checker_regressions.py");
   await writeFile(harness, input.harness, { flag: "wx", mode: 0o400 });
   await save(join(out, "evaluator.json"), input.identity);
-  const build = await run(cleanCmd(opam(p, "pwsh", "-NoProfile", "-File", BUILD, "-FstarExe", p.fstarExe,
-    "-Z3WindowsBuildDir", p.z3Build, "-Z3InstallDir", p.z3Install, "-CacheDir", p.fstarCache, "-WslBuildDir", p.checkerDir,
-    "-OpamSwitch", p.opamSwitch, "-BuildJobs", String(jobs()), "-RunTests", ...(pr ? ["-ReportDir", out] : []))), { cwd: p.worktree, log: join(out, "build.log"), signal });
+  const build = await withCheckpointCompiler(p.fstarExe, out, signal, (compiler, stop) =>
+    run(cleanCmd(opam(p, "pwsh", "-NoProfile", "-File", BUILD, "-FstarExe", compiler,
+      "-Z3WindowsBuildDir", p.z3Build, "-Z3InstallDir", p.z3Install, "-CacheDir", p.fstarCache, "-WslBuildDir", p.checkerDir,
+      "-OpamSwitch", p.opamSwitch, "-BuildJobs", String(BUILD_JOBS), "-RunTests", ...(pr ? ["-ReportDir", out] : []))), { cwd: p.worktree, log: join(out, "build.log"), signal: stop })
+  ).catch(error => {
+    if (signal?.aborted) {
+      if (error === signal.reason) throw error;
+      throw new AggregateError([signal.reason,error], "Checkpoint cancelled with a teardown error", {cause:signal.reason});
+    }
+    if (error instanceof FstarCheckpointTimeout) throw error;
+    return configurationFailure(error);
+  });
   signal?.throwIfAborted();
   requireThat(Number.isInteger(build.code) && build.code >= 0 && build.code < 128, `build was interrupted: ${build.code}`);
   const metadata = { sha: input.sha, tree: input.tree, evaluator: input.evaluator, wall_seconds: (Date.now() - start) / 1000, exit_code: build.code, fstar_exe: p.fstarExe,
     ...(pr && { source_sha: source, build_log_sha256: await fileHash(join(out, "build.log")) }) };
-  if (build.code !== 0) { await save(join(out, "build.json"), metadata); return false; }
+  if (build.code !== 0) {
+    await save(join(out, "build.json"), metadata);
+    if (pr) {
+      const failed = await failedBuildEvidence(out,input.sha,input.tree,p.reviewedUpstream!,input.evaluator,false);
+      if (failed) saveEvidence(join(out,"failed-build.json"),failed.inventory,true);
+    }
+    return false;
+  }
   const checker_version = (await must([p.checker, "--version"], { cwd: out, signal })).trim();
   requireThat(checker_version.length > 0, "built checker has no producer version");
   await save(join(out, "build.json"), { ...metadata, ...(pr && await scopeEvidence(p, out, input.tree, source, input.identity.fstar)),
@@ -380,8 +529,8 @@ async function execute(p: Paths, out: string, input: Inputs, signal: AbortSignal
   return true;
 }
 
-export async function regress(p: Paths, out: string, signal?: AbortSignal, run: Run = sh): Promise<boolean> {
-  return execute(p, out, await inputs(p, signal), signal, run);
+export async function regress(p: Paths, out: string, signal?: AbortSignal, run: Run = sh, cache?: string, checked?: CheckedTests): Promise<boolean> {
+  return execute(p, out, await inputs(p, signal), signal, run, cache, checked);
 }
 
 type Diagnostic = { stage?: string; families: [string, string, number, string][] };
@@ -445,7 +594,19 @@ async function inspect(p: Paths, out: string, input: Inputs, signal?: AbortSigna
     requireConfig(build.build_log_sha256 === await fileHash(join(out, "build.log")), "retained build log changed");
   }
   const a: Analysis = { sha: input.sha, tree: input.tree, evaluator: input.evaluator, buildOk: build.exit_code === 0, ciPass: build.exit_code === 0, statsCases: 0, tested: 0, counts: {}, pending: 0, proofNodes: 0, checkMs: 0, solveMs: 0, families: [], cases: {}, lemmas: 0, assumed: 0 };
-  if (!a.buildOk) return a;
+  if (!a.buildOk) {
+    if (pr) {
+      const failed = await failedBuildEvidence(out,input.sha,input.tree,p.reviewedUpstream!,input.evaluator,false);
+      const path = join(out,"failed-build.json");
+      if (failed) {
+        const seal = evidenceBytes(path);
+        requireConfig(seal.equals(Buffer.from(failed.inventory)), "retained failed-build inventory changed");
+        a.evidenceSha256 = hash(seal);
+      } else requireConfig(!await exists(path), "unattributable failed build has a proof inventory");
+    }
+    return a;
+  }
+  if (pr) requireConfig(!await exists(join(out,"failed-build.json")), "green build has failed-build inventory");
   if (pr) {
     for (const path of [p.checker, join(p.checkerDir, "native-tests"), join(p.z3Install, "bin/z3")]) await regular(path);
     const scope = await scopeEvidence(p, out, input.tree, source, input.identity.fstar);
@@ -612,7 +773,10 @@ export async function baseline(p: Paths, sha: string, signal?: AbortSignal, run:
     } catch (error) { signal?.throwIfAborted(); return configurationFailure(error); }
   }
   const out = await mkdtemp(join(root,"attempt-"));
-  if (await execute(p, out, input, signal, run)) {
+  if (await execute(p, out, input, signal, run).catch(error => {
+    if (error instanceof FstarCheckpointTimeout) return configurationFailure(error);
+    throw error;
+  })) {
     const a = await analyze(p, out, sha, signal).catch(error => { signal?.throwIfAborted(); return configurationFailure(error); });
     requireConfig(a.buildOk && a.tree === input.tree && a.evaluator === input.evaluator, "baseline changed during evaluation");
     const tmp = join(out, "completion.tmp");
@@ -657,9 +821,9 @@ export function pickItem(queue: Queue): Item | undefined {
   return queue.items.filter((i) => i.status === "open").sort((x, y) => x.attempts - y.attempts || KIND_RANK[x.kind] - KIND_RANK[y.kind] || y.weight - x.weight)[0];
 }
 
-export function judge(item: Item, before: Analysis, after: Analysis): { ok: boolean; reasons: string[] } {
+export function controlRegressions(before: Analysis, after: Analysis, ignoreBudgetNoise = false) {
   const reasons: string[] = [], noise: string[] = [];
-  if (!after.buildOk) return { ok: false, reasons: ["the checker build or its F*/Pulse regressions failed"] };
+  if (!after.buildOk) return { reasons: ["the checker build or its F*/Pulse regressions failed"], noise };
   if (after.assumed > before.assumed) reasons.push(`F* assume/admit markers increased ${before.assumed} -> ${after.assumed}`);
   for (const [path, b] of Object.entries(before.cases)) {
     const x = after.cases[path];
@@ -668,9 +832,14 @@ export function judge(item: Item, before: Analysis, after: Analysis): { ok: bool
       : b.outcome === "PARTIAL" && (x.outcome === "PARTIAL" ? (x.pending ?? 0) > (b.pending ?? 0) : x.outcome !== "ACCEPT");
     if (!worse) continue;
     const change = `${path} ${b.outcome} ${b.pending ?? ""} -> ${x.outcome} ${x.pending ?? ""}`.replace(/\s+/g, " ").trim();
-    if ((x.outcome === "TIMEOUT" || x.outcome === "UNKNOWN") && atBudget(b)) noise.push(`${change} (was at ${Math.round(b.wall)} s wall / ${Math.round(b.solveMs ?? 0)} ms solve)`);
+    if (ignoreBudgetNoise && (x.outcome === "TIMEOUT" || x.outcome === "UNKNOWN") && atBudget(b)) noise.push(`${change} (was at ${Math.round(b.wall)} s wall / ${Math.round(b.solveMs ?? 0)} ms solve)`);
     else reasons.push(`${change} regressed`);
   }
+  return { reasons, noise };
+}
+
+export function judge(item: Item, before: Analysis, after: Analysis): { ok: boolean; reasons: string[] } {
+  const { reasons, noise } = controlRegressions(before, after, true);
   if (reasons.length) return { ok: false, reasons: [...reasons, ...noise.map((n) => `budget-edge noise ignored: ${n}`)] };
   if (noise.length) reasons.push(`budget-edge noise ignored: ${noise.join(", ")}`);
   const pending = (a: Analysis) => a.families.find((f) => familyId(f.rule, f.shape) === item.id)?.pending ?? 0;
