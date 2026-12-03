@@ -788,10 +788,30 @@ def datatype_closure(sort):
                     pending.append(field)
                 elif is_uninterpreted_sort(field):
                     _require_sort_name(field)
+                elif is_array_sort(field) and not any(leaf.kind() == z3.Z3_DATATYPE_SORT
+                                                      for leaf in array_leaf_sorts(field)):
+                    # An array field (a memory's cells, a heap): an array
+                    # sort of the array fragment over no datatype, so no
+                    # recursion runs through it (acyclicity is not stated of
+                    # an array's reads).
+                    if any(is_uninterpreted_sort(leaf) for leaf in array_index_leaf_sorts(field)):
+                        # Lean's constructor takes the array injected into
+                        # the carrier _m.U, and its accessor reads it back,
+                        # so the injection is one-to-one: a function type
+                        # whose index is (or reaches) _m.U itself injected
+                        # into _m.U would leave _m.U one element (Cantor),
+                        # and the theorem vacuous for every input whose
+                        # carrier has two values.
+                        raise ProofExportError("unsupported sort: %s (field %s of datatype %s; an array field is "
+                                               "not indexed by an uninterpreted sort)"
+                                               % (field, accessor.name(), current))
+                    for leaf in array_leaf_sorts(field):
+                        if is_uninterpreted_sort(leaf):
+                            _require_sort_name(leaf)
                 elif field.kind() not in (z3.Z3_BOOL_SORT, z3.Z3_INT_SORT, z3.Z3_REAL_SORT):
                     raise ProofExportError("unsupported sort: %s (field %s of datatype %s; fields of datatypes are "
-                                           "Int, Real, Bool, uninterpreted sorts, and datatypes)"
-                                           % (field, accessor.name(), current))
+                                           "Int, Real, Bool, uninterpreted sorts, datatypes, and arrays over "
+                                           "these but datatypes)" % (field, accessor.name(), current))
     return found
 
 
@@ -878,6 +898,21 @@ def is_datatype_array_sort(sort):
     its value.
     """
     return sort.kind() == z3.Z3_ARRAY_SORT and sort.range().kind() == z3.Z3_DATATYPE_SORT
+
+
+def array_index_leaf_sorts(sort):
+    """The sorts that are not arrays in the index position of an array sort, at any depth.
+
+    That is every leaf of the index sort itself (an index that is an array
+    has its elements among them) and the index leaves of an element sort
+    that is an array: the sorts a Lean function of the array's type is a
+    function of, directly or through its values.
+    """
+    leaves = []
+    while sort.kind() == z3.Z3_ARRAY_SORT:
+        leaves.extend(array_leaf_sorts(sort.domain()))
+        sort = sort.range()
+    return leaves
 
 
 def array_leaf_sorts(sort):
@@ -1296,9 +1331,11 @@ def classify_fragment(assertions):
                     functions = True
                     signature_real, signature_integer = _require_uninterpreted_signature(function, sorts)
                     real, integer = real or signature_real, integer or signature_integer
-            elif decl.kind() not in (z3.Z3_OP_UNINTERPRETED, z3.Z3_OP_ITE, z3.Z3_OP_STORE, z3.Z3_OP_SELECT):
+            elif decl.kind() not in (z3.Z3_OP_UNINTERPRETED, z3.Z3_OP_ITE, z3.Z3_OP_STORE, z3.Z3_OP_SELECT,
+                                     z3.Z3_OP_DT_ACCESSOR):
                 # A read is an array only of an array whose elements are
-                # arrays (nested arrays, a function into functions in Lean).
+                # arrays (nested arrays, a function into functions in Lean);
+                # an accessor only of a datatype's array field.
                 raise ProofExportError("unsupported array operator: %s" % decl.name())
         else:
             raise ProofExportError("unsupported sort: %s" % expr.sort())
@@ -1311,8 +1348,14 @@ def classify_fragment(assertions):
             _require_datatype_symbol(constructor, sort, symbols)
             for accessor in accessors:
                 _require_datatype_symbol(accessor, sort, symbols)
-                integer = integer or accessor.range().kind() == z3.Z3_INT_SORT
-                real = real or accessor.range().kind() == z3.Z3_REAL_SORT
+                leaves = [accessor.range()]
+                if accessor.range().kind() == z3.Z3_ARRAY_SORT:
+                    # An array field (datatype_closure): its sort and its
+                    # components are the input's, as an array term's.
+                    array_sort_name(accessor.range(), sorts)
+                    arrays, leaves = True, array_leaf_sorts(accessor.range())
+                integer = integer or any(leaf.kind() == z3.Z3_INT_SORT for leaf in leaves)
+                real = real or any(leaf.kind() == z3.Z3_REAL_SORT for leaf in leaves)
     if pseudo_boolean and (integer or real or sorts or functions or arrays):
         raise ProofExportError("pseudo-Boolean constraints are supported in propositional input only")
     if integer:

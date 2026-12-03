@@ -202,7 +202,8 @@ constant arrays of an enumeration and the default values of arrays built
 from them by store and ite. Datatypes whose constructors take fields
 (records, tagged unions, and recursive datatypes such as lists and trees,
 mutual recursion included, with fields of sort Int, Real, Bool, an
-uninterpreted sort, or such a datatype) count as
+uninterpreted sort, such a datatype, or an array over these but datatypes
+whose indices, at any depth, are Int, Real, or Bool) count as
 uninterpreted sorts too: constants, functions, predicates, and ite over
 them, their constructors, accessors (atoms of the linear forms over Int and
 Real fields), and recognizers ((_ is c) t is t equal to c applied to the
@@ -216,7 +217,10 @@ sorts. A field update ((_ update-field a) x v) is the value a's
 constructor builds from x's fields with a's replaced by v when x is built
 by that constructor, and x otherwise: in Lean, that ite over the
 constructor's eta equation, so no field of the interpretation is added. A
-field of another sort (an array among them), an array indexed by a datatype, an
+field of another sort (an array field indexed by an uninterpreted sort
+among them: the constructor's injection of the array into _m.U would be
+one-to-one, which over an index in _m.U leaves _m.U one value), an array
+indexed by a datatype, an
 array of a datatype nested in another array (as its
 rows or indices), maps of arrays of a datatype and the default value of
 an array constant or application of one, and a distinct with more arguments than its
@@ -1404,7 +1408,8 @@ state that a value equals one constructor applied to its own fields (eta),
 for accessors into a datatype too, dt_distinct_a_b that two constructors of
 one datatype never build one value, and dt_select_a_i that an accessor reads
 back its constructor's argument (for an argument of a datatype sort, one of
-its constructors' values). A model is an instance once _m.U also holds a
+its constructors' values; for an array field, every function of its Lean
+type, injected into _m.U by the array's injection). A model is an instance once _m.U also holds a
 value of its own for each constructor applied to arguments outside its
 fields' sorts (_datatype_fields). A recursive datatype is acyclic
 besides: dt_depth maps _m.U to Nat, and dt_acyclic_a_i states that the
@@ -1892,6 +1897,7 @@ test_proof_to_lean_array.py arrays (QF_AX, QF_ALIA, QF_AUFLIA, constant
 arrays), test_proof_to_lean_enum.py enumeration datatypes and arrays
 of them, test_proof_to_lean_datatype.py datatypes with fields,
 test_proof_to_lean_recursive.py recursive datatypes,
+test_proof_to_lean_array_field.py datatypes with array fields,
 test_proof_to_lean_nonlinear.py products of Int terms,
 test_proof_to_lean_nla.py the lemmas of the nonlinear solver, and
 test_proof_to_lean_sign_split.py the rewriter's sign splits end to end;

@@ -68,16 +68,30 @@ ARRAY_FIELD_INPUTS = {
     "bool_array_field": "(declare-datatypes ((Bag 0)) (((bag (members (Array Int Bool)) (card Int)))))\n"
                         "(declare-const s Bag)\n(assert (select (members s) 1))\n"
                         "(assert (= s (bag ((as const (Array Int Bool)) false) 0)))\n(check-sat)\n",
-    # An array over an uninterpreted sort (qf_uf).
-    "array_over_a_sort": "(declare-sort U 0)\n(declare-datatypes ((G 0)) (((g (succ (Array U U)) (root U)))))\n"
-                         "(declare-const x G)\n(assert (= (select (succ x) (root x)) (root x)))\n"
-                         "(assert (not (= (select (succ x) (root x)) (root x))))\n(check-sat)\n",
+    # An array into an uninterpreted sort (qf_uf), indexed by Bool: an
+    # array field indexed by an uninterpreted sort is rejected
+    # (test_arrays_indexed_by_an_uninterpreted_sort_stay_rejected).
+    "array_into_a_sort": "(declare-sort U 0)\n(declare-datatypes ((G 0)) (((g (succ (Array Bool U)) (root U)))))\n"
+                         "(declare-const x G)\n(declare-const a (Array Bool U))\n(declare-const r U)\n"
+                         "(assert (= x (g a r)))\n"
+                         "(assert (not (= (select (succ x) (= r (root x))) (select a true))))\n(check-sat)\n",
 }
 
 FRAGMENTS = {
     "field_read_against_size": "qf_uflia",
-    "array_over_a_sort": "qf_uf",
+    "array_into_a_sort": "qf_uf",
 }
+
+# An array field indexed by an uninterpreted sort, which the generator's
+# first version of this file had as a documented input ((Array U U), qf_uf).
+# Lean's constructor takes the array injected into the carrier _m.U and the
+# accessor reads it back (dt_select), so the injection of U -> U into U is
+# one-to-one, which leaves _m.U a single value (Cantor): every hypothesis
+# that two values of U differ would be refutable, the input satisfiable or
+# not. So it is rejected, by the frontend and by the reconstructor.
+_SORT_INDEXED = ("(declare-sort U 0)\n(declare-datatypes ((G 0)) (((g (succ (Array U U)) (root U)))))\n"
+                 "(declare-const x G)\n(assert (= (select (succ x) (root x)) (root x)))\n"
+                 "(assert (not (= (select (succ x) (root x)) (root x))))\n(check-sat)\n")
 
 
 def _export(source):
@@ -107,6 +121,16 @@ class TestArrayFieldExport(unittest.TestCase):
                   "(assert (= t (node ((as const (Array Int T)) t))))\n(check-sat)\n")
         with self.assertRaisesRegex(proof_certificate.ProofExportError, "unsupported sort|recursive"):
             proof_certificate.parse_assertions(source, z3.Context(), integer=True)
+
+    def test_arrays_indexed_by_an_uninterpreted_sort_stay_rejected(self):
+        # Also through a nested array: a row indexed by U, an index that is an array into U.
+        nested = ("(declare-sort U 0)\n(declare-datatypes ((G 0)) (((g (succ %s) (root U)))))\n"
+                  "(declare-const x G)\n(declare-const y G)\n(assert (not (= x y)))\n(check-sat)\n")
+        for source in (_SORT_INDEXED, nested % "(Array Int (Array U Int))", nested % "(Array (Array Int U) Int)"):
+            with self.subTest(source=source.split("\n")[1]):
+                with self.assertRaisesRegex(proof_certificate.ProofExportError,
+                                            "an array field is not indexed by an uninterpreted sort"):
+                    proof_certificate.parse_assertions(source, z3.Context(), integer=True)
 
     def test_the_legacy_core_rejects_them_explicitly(self):
         with self.assertRaisesRegex(proof_certificate.ProofExportError, "through the clause log only"):

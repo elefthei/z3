@@ -1260,13 +1260,24 @@ def _array_type_code(graph, sort):
 def _array_injection(graph, name):
     """The interpretation's map injecting an array argument of a function or predicate into the carrier.
 
-    Like _m.real and _m.int, nothing states that it is injective and nothing
-    needs it: lemmas only use congruence, a = b -> inj a = inj b. No map
-    from U -> U or U -> Int into U is injective (Cantor), but a model is
-    still an instance: only finitely many array values are denoted by the
-    input's terms, so U is the model's carriers plus one fresh point per
-    such value, the injection sends each denoted array to its point, and
-    the functions and predicates read their array arguments back from them.
+    For an argument of a function or predicate, like _m.real and _m.int,
+    nothing states that it is injective and nothing needs it: lemmas only
+    use congruence, a = b -> inj a = inj b. No map from U -> U or U -> Int
+    into U is injective (Cantor), but a model is still an instance: only
+    finitely many array values are denoted by the input's terms, so U is the
+    model's carriers plus one fresh point per such value, the injection
+    sends each denoted array to its point, and the functions and predicates
+    read their array arguments back from them.
+
+    A datatype's array field is injected by it too, as the constructor's
+    argument, and the accessor reads it back from every array (dt_select),
+    so then the injection is one-to-one. That is why an array field is
+    never indexed by an uninterpreted sort, at any depth
+    (_array_index_leaves): its Lean type is then a function of Int, Rat,
+    and Prop values only, (Int -> U) at most, and a model is an instance
+    whose U is large enough to hold a copy of every such function (U^N has
+    U's cardinality when that is some K^N), with the model's carriers and
+    datatype values in it as before.
     """
     return _array_family(graph, name) + "_inj"
 
@@ -1823,6 +1834,10 @@ def _declaration(raw, sorts):
         elif kind == z3.Z3_OP_STORE:
             if name != "store" or domain != (raw["range"],) + array:
                 raise ReconstructionError("invalid store declaration")
+        elif kind == z3.Z3_OP_DT_ACCESSOR:
+            # An accessor into an array field (checked by _bind_input).
+            if not _accessor_signature(name, domain, parameters, sorts):
+                raise ReconstructionError("invalid datatype accessor declaration: %s" % name)
         elif kind != z3.Z3_OP_UNINTERPRETED or any(argument not in argument_sorts for argument in domain):
             raise ReconstructionError("unsupported array declaration: %s" % name)
     elif raw["range"] in sorts:
@@ -1834,11 +1849,9 @@ def _declaration(raw, sorts):
                 raise ReconstructionError("invalid uninterpreted-sort ite declaration")
         elif kind == z3.Z3_OP_DT_CONSTRUCTOR:
             # A constructor of a datatype, nullary or over fields of any
-            # sort an argument may have but an array; _bind_input checks
+            # sort an argument may have, arrays included; _bind_input checks
             # that the input declares it, with this signature, for this sort.
-            if (not name or parameters
-                    or any(argument not in argument_sorts or _array_components(argument) is not None
-                           for argument in domain)):
+            if not name or parameters or any(argument not in argument_sorts for argument in domain):
                 raise ReconstructionError("invalid datatype constructor declaration: %s" % name)
         elif kind == z3.Z3_OP_DT_ACCESSOR:
             # An accessor of a datatype into a field of a sort; _bind_input
@@ -1849,7 +1862,7 @@ def _declaration(raw, sorts):
             # ((_ update-field a) x v): x of the datatype, v of a's field
             # sort; _bind_input checks a against the input's datatype.
             if (name != "update-field" or len(domain) != 2 or domain[0] != raw["range"]
-                    or domain[1] not in argument_sorts or _array_components(domain[1]) is not None):
+                    or domain[1] not in argument_sorts):
                 raise ReconstructionError("invalid datatype field update declaration")
         elif kind != z3.Z3_OP_UNINTERPRETED or any(argument not in argument_sorts for argument in domain):
             raise ReconstructionError("unsupported uninterpreted-sort declaration: %s" % name)
@@ -2516,6 +2529,15 @@ def _datatype_symbols(graph, tables):
         for constructor, row in zip(graph.datatypes[sort], graph.datatype_fields[sort]):
             if not row:
                 continue
+            for accessor, field in row:
+                if any(leaf not in _NONCARRIER_SORTS for leaf in _array_index_leaves(field)):
+                    # The constructor takes the array injected into _m.U and
+                    # the accessor reads it back (dt_select), so the
+                    # injection is one-to-one: over an index in _m.U (or a
+                    # function of it) that would leave _m.U one value
+                    # (Cantor), and the theorem vacuous.
+                    raise ReconstructionError("array field indexed by an uninterpreted sort: %s of %s"
+                                              % (accessor, sort))
             signatures = [(constructor, tuple(field for _, field in row), sort)]
             signatures.extend((accessor, (sort,), field) for accessor, field in row)
             for name, domain, range_name in signatures:
@@ -2531,13 +2553,30 @@ def _datatype_symbols(graph, tables):
                 else:
                     declarations[index] = declaration
                 table = ("predicates" if range_name == "Bool" else "numeric_functions" if range_name in _ARITH_SORTS
-                         else "functions")
+                         else "array_functions" if _array_components(range_name) else "functions")
                 if any(name in entries for entries in tables.values()):
                     raise ReconstructionError("symbol used with two sorts: %s" % name)
                 tables[table][name] = symbols[name] = index
     graph = replace(graph, declarations=tuple(declarations))
     graph.datatype_symbols.update(symbols)
     return graph
+
+
+# The sorts whose Lean types are not the carrier _m.U nor built from it.
+_NONCARRIER_SORTS = ("Int", "Real", "Bool")
+
+
+def _array_index_leaves(name):
+    """The sorts that are not arrays in the index position of an array sort name, at any depth (none for others).
+
+    As proof_certificate.array_index_leaf_sorts: every leaf of the index
+    sort, and the index leaves of an element sort that is an array.
+    """
+    leaves, components = [], _array_components(name)
+    while components:
+        leaves.extend(sort for sort in _array_sort_names(components[0]) if not _array_components(sort))
+        components = _array_components(components[1])
+    return leaves
 
 
 def _fold(operator, arguments, identity):
@@ -2679,7 +2718,8 @@ def _datatype_fields(graph):
     with fields, never build the same value, from any arguments, and
     dt_select_a_i that the accessor of field i reads back the i-th argument
     of a: for every value of the field's sort, injected into _m.U as an
-    argument is (_m.int, _m.real, _m.bool), and, for a field whose sort is
+    argument is (_m.int, _m.real, _m.bool, an array's _array_injection,
+    one-to-one then: see there for the arrays a field may hold), and, for a field whose sort is
     a datatype, every value that is one of its constructors' (the field's
     cases, _enumeration_cases). A model of the input is an instance: _m.U is
     the disjoint union of its carriers and of a value c(u1, ..., un) of its
@@ -2724,10 +2764,10 @@ def _datatype_fields(graph):
                                "%s(Not (%s = %s))" % ((binders,) + values)))
             if not row:
                 continue
-            binders = " ".join("(_x%d : %s)" % (field, _FIELD_TYPES.get(sort_name, "U"))
+            binders = " ".join("(_x%d : %s)" % (field, _field_type(graph, sort_name))
                                for field, (_, sort_name) in enumerate(row))
             built = "(%s [%s])" % (graph.datatype_heads[_qualified(graph.datatypes[sort][position], sort)], ", ".join(
-                "(%s _x%d)" % (_FIELD_INJECTIONS[sort_name], field) if sort_name in _FIELD_INJECTIONS
+                "(%s _x%d)" % (_field_injection(graph, sort_name), field) if _field_injection(graph, sort_name)
                 else "_x%d" % field for field, (_, sort_name) in enumerate(row)))
             for field, (accessor, sort_name) in enumerate(row):
                 guard = ("%s -> " % _enumeration_cases(graph, sort_name, "_x%d" % field, "")
@@ -2759,6 +2799,29 @@ def _recursive_field(graph, sort, field):
 # interpretation write them (_datatype_fields).
 _FIELD_TYPES = {"Int": "Int", "Real": "Rat", "Bool": "Prop"}
 _FIELD_INJECTIONS = {"Int": "int", "Real": "real", "Bool": "bool"}
+
+
+def _field_type(graph, sort):
+    """The Lean type of a datatype's field of a sort, within the interpretation (no _m. prefix).
+
+    An array field is a function of its Lean array type ((Int -> Int) for
+    (Array Int Int)), whose index sorts are never uninterpreted (see
+    _array_field_sorts).
+    """
+    if _array_components(sort):
+        return _component_type(graph, sort).replace("_m.", "")
+    return _FIELD_TYPES.get(sort, "U")
+
+
+def _field_injection(graph, sort):
+    """The injection of a datatype's field of a sort into U, within the interpretation, or None for a sort in U.
+
+    An array field is injected by the map of its Lean array type
+    (_array_injection), as an array argument of a function is.
+    """
+    if _array_components(sort):
+        return _array_injection(graph, sort)
+    return _FIELD_INJECTIONS.get(sort)
 
 
 def _is_field_constructor(graph, declaration):
@@ -2800,7 +2863,8 @@ def _construction(graph, sort, constructor, value, prefix="_m.", replaced=None):
         read = "(%s%s [%s])" % (prefix, graph.datatype_heads[_qualified(accessor, sort)], value)
         if replaced is not None and position == replaced[0]:
             read = replaced[1]
-        reads.append("(%s%s %s)" % (prefix, _FIELD_INJECTIONS[field], read) if field in _FIELD_INJECTIONS else read)
+        injection = _field_injection(graph, field)
+        reads.append("(%s%s %s)" % (prefix, injection, read) if injection else read)
     return "(%s%s [%s])" % (prefix, graph.datatype_heads[_qualified(constructor, sort)], ", ".join(reads))
 
 
@@ -12058,6 +12122,8 @@ def reconstruct(source, certificate):
     for name, declaration in graph.datatype_symbols.items():
         decl = graph.declarations[declaration]
         graph.datatype_heads[name] = ("preds %d" % atom_indices[declaration] if decl.range == "Bool"
+                                      else "%s %d" % (_array_functions(graph, decl.range), variable_indices[declaration])
+                                      if _array_components(decl.range)
                                       else "%s %d" % (_NUMERIC_FUNCTIONS.get(decl.range, "_m.funs")[len("_m."):],
                                                       variable_indices[declaration]))
     for declaration, decl in enumerate(graph.declarations):

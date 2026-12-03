@@ -6133,6 +6133,36 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### Datatypes with array fields (2026-12-03)
+
+A record with an array field (a memory of cells and a size, a program
+state with a heap, a tagged union with an array in one constructor) was
+rejected ("unsupported sort: Array(Int, Int) (field cells of datatype
+Mem; ...)", or "unsupported array operator: cells" in the replay), although
+Z3 refutes such inputs at once with `datatype`, `array`, `euf`, and
+`farkas` hints. `datatype_closure` now admits an array field of the array
+fragment over no datatype (so no recursion runs through it), the frontend
+takes an accessor into it as an array term, and in Lean the accessor is a
+function into the array's Lean type (`arrs_*_funs`), the constructor takes
+the array injected by `arrs_*_inj`, and `dt_select` and the eta cases are
+stated over the array type (`_field_type`, `_field_injection`).
+
+`dt_select` makes that injection one-to-one. Over an index in `_m.U` this
+is unsound: a one-to-one map from `U -> U` into `U` leaves `U` a single
+value (Cantor; checked in Lean), so every hypothesis that two values
+differ would be refutable. The generator's `(Array U U)` field input was
+therefore replaced by an `(Array Bool U)` one, and an array field whose
+index sorts, at any depth (`array_index_leaf_sorts`), include an
+uninterpreted sort is rejected by the frontend and by the reconstructor
+(`_array_index_leaves`). Over Int, Real, and Bool indices a model is an
+instance whose `_m.U` is large enough to hold a copy of every function of
+the field's Lean type (`U^N` has `U`'s cardinality when that is some
+`K^N`). Tests: `test_proof_to_lean_array_field.py` (nine inputs verified in
+Lean, the legacy core's explicit rejection, recursion through an array
+field and sort-indexed array fields rejected). Not covered: array fields
+indexed by an uninterpreted sort (they would need that sort as a Lean type
+of its own, `_index_sorts`, which datatype fields do not support yet).
+
 ### Integer div and mod by a term (2026-12-03)
 
 `(div x y)` and `(mod x y)` with a divisor that is not a constant were
