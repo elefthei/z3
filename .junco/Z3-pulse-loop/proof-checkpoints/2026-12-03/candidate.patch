@@ -1,0 +1,32 @@
+diff --git a/fstar/Z3BvExtract.fst b/fstar/Z3BvExtract.fst
+index 1175b61edfa5f05eeffd2827a60088cb9d7c2dc2..cd593a10649b0f13f55d3d805f76d820aa944760 100644
+--- a/fstar/Z3BvExtract.fst
++++ b/fstar/Z3BvExtract.fst
+@@ -303,10 +303,25 @@ let lemma_concat_across (n:pos) (wx wy:pos) (x y:nat) (h l:nat)
+           (ensures ((x * pow2 n + y) / pow2 l) % pow2 (wx + wy) ==
+                    ((x / pow2 0) % pow2 wx) * pow2 wy + (y / pow2 l) % pow2 wy)
+   = assert_norm (pow2 0 == 1);
++    assert_norm (x / pow2 0 == x / 1);
++    assert (x / pow2 0 == x);
++    let q = y / pow2 l in
++    assert (wy + l == n);
++    assert (pow2 (wy + l) == pow2 n);
+     lemma_shift_concat wy l x y;
++    assert ((x * pow2 n + y) / pow2 l == x * pow2 wy + q);
+     M.lemma_div_lt_nat y n l;
+-    M.small_mod (y / pow2 l) (pow2 wy);
+-    lemma_low_concat wx wy x (y / pow2 l)
++    assert (q < pow2 wy);
++    M.small_mod q (pow2 wy);
++    calc (==) {
++      ((x * pow2 n + y) / pow2 l) % pow2 (wx + wy);
++      == { () }
++      (x * pow2 wy + q) % pow2 (wx + wy);
++      == { lemma_low_concat wx wy x q }
++      (x % pow2 wx) * pow2 wy + q;
++      == { () }
++      ((x / pow2 0) % pow2 wx) * pow2 wy + q % pow2 wy;
++    }
+ 
+ (* y is the bits [h:l] of x, which are k bits. *)
+ let lemma_piece (i:interpretation value) (rho:env value) (project:pos -> value -> int)

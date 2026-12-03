@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "capturedFrom": "2026-12-03T07:06:26.683792+00:00",
+  "capturedThrough": "2026-12-03T07:06:29.437439+00:00",
+  "producerSha256": "fb03dfee4dbbaa21a5d95eb9a82377bcb9543e1c5ae35160db606953f2204fe4",
+  "solvers": {
+    "f2d5afa8b49c2278661bbd7f526cf403f9c9eb2d5b18607fa68a2f3deebacc15": "Z3 version 5.4.2 - 64 bit - build hashcode 8124303e44a8e1120910b2fc5e081a93ac1e43a0"
+  },
+  "sources": {
+    "91c60596fd6a43de189a1ccba8080a3b48797537": "https://github.com/Z3Prover/z3test/tree/91c60596fd6a43de189a1ccba8080a3b48797537",
+    "a5da979aad0bdd976d5c08952ba73de3c17dc95f": "https://github.com/Z3Prover/z3/tree/a5da979aad0bdd976d5c08952ba73de3c17dc95f"
+  },
+  "rounds": [
+    {
+      "ordinal": 0,
+      "cohort": "qfff",
+      "corpusCommit": "91c60596fd6a43de189a1ccba8080a3b48797537",
+      "seed": "certificate:f8857cb4ffa3541c6618a21e2f967032f9b399619404b3cd7f1d076d4b0b6090:0",
+      "selectionSha256": "699f849284e3e567fdddf36a92e2f15aa044e164c63e096c6b2866ded379aa09",
+      "solverSha256": "f2d5afa8b49c2278661bbd7f526cf403f9c9eb2d5b18607fa68a2f3deebacc15",
+      "coverage": "retained example only",
+      "included": 1,
+      "replayChecked": 1
+    },
+    {
+      "ordinal": 149,
+      "cohort": "proofs",
+      "corpusCommit": "91c60596fd6a43de189a1ccba8080a3b48797537",
+      "seed": "certificate:f8857cb4ffa3541c6618a21e2f967032f9b399619404b3cd7f1d076d4b0b6090:149",
+      "selectionSha256": "e087457276e4863d621450898cf90efdb137efbef171e6453a331d2e0cf6a784",
+      "caseLedgerSha256": "2c67a9f181f8252ddd560f24715089916869f3c35a92080d75ef66f5d048f479",
+      "manifestSha256": null,
+      "solverSha256": "f2d5afa8b49c2278661bbd7f526cf403f9c9eb2d5b18607fa68a2f3deebacc15",
+      "coverage": "all retained proofs of sealed round",
+      "selected": 17,
+      "attempted": 17,
+      "included": 16,
+      "replayChecked": 0,
+      "counts": {
+        "proved": 16,
+        "incompleteFiles": 1,
+        "input-or-solver-error": 1,
+        "uncertifiedQueriesWithoutVerdict": 0,
+        "not-certified": 1
+      }
+    },
+    {
+      "ordinal": 150,
+      "cohort": "qfff",
+      "corpusCommit": "91c60596fd6a43de189a1ccba8080a3b48797537",
+      "seed": "certificate:f8857cb4ffa3541c6618a21e2f967032f9b399619404b3cd7f1d076d4b0b6090:150",
+      "selectionSha256": "e748689846c1be9bbbdbcec31a8f471a994b2edc4350eb08ba80dea558f23ca2",
+      "caseLedgerSha256": "19d8bdf21e0a5b0ca6e6e3cb285d0bc284d628c35a293d68491fb33188aeb0d2",
+      "manifestSha256": "99e13fc9518aeca234b2e2946f272de714a2b85e1c62a32ef89ce4dbec2f3f95",
+      "solverSha256": "f2d5afa8b49c2278661bbd7f526cf403f9c9eb2d5b18607fa68a2f3deebacc15",
+      "coverage": "all retained proofs of sealed round",
+      "selected": 25,
+      "attempted": 25,
+      "included": 19,
+      "replayChecked": 19,
+      "counts": {
+        "incompleteFiles": 6,
+        "input-or-solver-error": 6,
+        "uncertifiedQueriesWithoutVerdict": 0,
+        "not-certified": 6,
+        "proved": 19
+      }
+    },
+    {
+      "ordinal": 151,
+      "cohort": "smtlib-sample",
+      "corpusCommit": "91c60596fd6a43de189a1ccba8080a3b48797537",
+      "seed": "certificate:f8857cb4ffa3541c6618a21e2f967032f9b399619404b3cd7f1d076d4b0b6090:151",
+      "selectionSha256": "ea4a54be894bdbda871deb06d36ccf0b761a008c1a4fcc5e90529db496e277bd",
+      "caseLedgerSha256": "b3bd1a5fa9380833710dc9c2a8e68108f3ff7ed0a6f31affbbbaba244200594a",
+      "manifestSha256": "a85495064f4d15d24d6a68e626a473fa64375a2d0e1533c00431675a98c5850d",
+      "solverSha256": "f2d5afa8b49c2278661bbd7f526cf403f9c9eb2d5b18607fa68a2f3deebacc15",
+      "coverage": "all retained proofs of sealed round",
+      "selected": 225,
+      "attempted": 225,
+      "included": 187,
+      "replayChecked": 0,
+      "counts": {
+        "proved": 187,
+        "unknown": 18,
+        "incompleteFiles": 13,
+        "input-or-solver-error": 12,
+        "uncertifiedQueriesWithoutVerdict": 1,
+        "not-certified": 12,
+        "proof-size-limit": 7,
+        "solver output limit": 1
+      }
+    },
+    {
+      "ordinal": 152,
+      "cohort": "smtlib-extended",
+      "corpusCommit": "a5da979aad0bdd976d5c08952ba73de3c17dc95f",
+      "seed": "certificate:f8857cb4ffa3541c6618a21e2f967032f9b399619404b3cd7f1d076d4b0b6090:152",
+      "selectionSha256": "c3045b9c00c483678e819069639900156eb7dfde2e8cb50b7feea602047d1ef3",
+      "caseLedgerSha256": "a2106f9d8d812ad09139c6b94aadb6857c5e2ac209474b41ceba08327ea6f701",
+      "manifestSha256": "6322eb304669cf029020c576c752f881ca92f8bba8fb7ed4966777aed6ae9e55",
+      "solverSha256": "f2d5afa8b49c2278661bbd7f526cf403f9c9eb2d5b18607fa68a2f3deebacc15",
+      "coverage": "all retained proofs of sealed round",
+      "selected": 285,
+      "attempted": 285,
+      "included": 224,
+      "replayChecked": 0,
+      "counts": {
+        "unknown": 41,
+        "proved": 224,
+        "incompleteFiles": 20,
+        "input-or-solver-error": 20,
+        "uncertifiedQueriesWithoutVerdict": 0,
+        "not-certified": 20
+      }
+    },
+    {
+      "ordinal": 153,
+      "cohort": "qfbv",
+      "corpusCommit": "91c60596fd6a43de189a1ccba8080a3b48797537",
+      "seed": "certificate:f8857cb4ffa3541c6618a21e2f967032f9b399619404b3cd7f1d076d4b0b6090:153",
+      "selectionSha256": "dc77a37e2740671fba3725651cc316872c3950522568605f662893c8e2288527",
+      "caseLedgerSha256": "31b98a5727a0d9358b7ef3bc3c751e18bcf00365297eb50cc998a1d03b9d918f",
+      "manifestSha256": "fb2dd9158abaf21c2e460ecf9ec72128ed0550143253200b4ef1682edf9ed415",
+      "solverSha256": "f2d5afa8b49c2278661bbd7f526cf403f9c9eb2d5b18607fa68a2f3deebacc15",
+      "coverage": "all retained proofs of sealed round",
+      "selected": 300,
+      "attempted": 300,
+      "included": 294,
+      "replayChecked": 0,
+      "counts": {
+        "proved": 294,
+        "proof-size-limit": 2,
+        "unknown": 1,
+        "incompleteFiles": 3,
+        "input-or-solver-error": 3,
+        "uncertifiedQueriesWithoutVerdict": 0,
+        "not-certified": 3
+      }
+    }
+  ],
+  "withheldPrivateInput": {
+    "completeRounds": 1,
+    "queryProofs": 655,
+    "inProgressRounds": 1
+  },
+  "candidate": {
+    "file": "candidate.patch",
+    "source": "fstar/Z3BvExtract.fst",
+    "lemma": "Z3BvExtract.lemma_concat_across",
+    "factoryStatusAtCapture": "no sealed verifier result or accepted source commit",
+    "standaloneCheck": {
+      "sourceCommit": "c1b7dc0ec9e7d94b133b71793786959e6e80d723",
+      "patchedModuleBlob": "cd593a10649b0f13f55d3d805f76d820aa944760",
+      "compilerSha256": "360741f618a1882b3bb6273afc98e7d564b76448c7a96b00d60c71c0d3abb46a",
+      "registeredModulesVerifiedFromColdCache": 22,
+      "result": "Verified module: Z3BvExtract; all verification conditions discharged",
+      "fullNativeControlRun": false
+    },
+    "sha256": "54bcd7a66b220fc836c2ce9dea8f733b924feea942ccabe46dd2402c08759dfe"
+  },
+  "queries": 741,
+  "replayChecked": 20,
+  "distinctProofs": 736,
+  "distinctBytes": 261183035,
+  "archiveSha256": "1805424448f49bbf2732fd104bb47c8a5ae67e1a82e868de0f2beed385331ca9",
+  "indexSha256": "8c9b9d57434f48d727db2acffab253a33cf1fa0ec0eb9a6646b833ac1762d15b"
+}

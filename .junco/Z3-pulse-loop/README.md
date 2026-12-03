@@ -6,6 +6,8 @@ The private proof factory (`continuous.yml`, `continuous.ts`) has two independen
 
 Open `http://127.0.0.1:3000/` for the Monitor. It serves the live SQLite stream and retains a bounded recent event window. The listener binds `0.0.0.0` without authentication; use a trusted network or firewall. Inspect `/btrfs/z3-proof-factory/state/certificates/<ordinal>/receipt.json` for actual coverage; `work/cases.jsonl` maps SMT inputs and query ordinals to full content-addressed proof terms. Six recent cohorts plus one complete example are retained. `proved` means a saved UNSAT proof term with a matched independent-process verdict; `proofChecked` counts terms additionally replayed by the native finite-field checker. Neither count is a Pulse `ACCEPT` or a claim that the solver is universally correct.
 
+The [2026-12-03 proof checkpoint](proof-checkpoints/2026-12-03/) contains the retained public-input proof terms themselves, their per-query index and verification instructions, and the proof-author candidate patch.
+
 `wf.ts` remains the finite strict checker and explicit legacy publication CLI.
 
 ## Run
