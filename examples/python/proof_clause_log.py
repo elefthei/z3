@@ -32,7 +32,8 @@ from proof_certificate import (
     _NO_PREPROCESSING, _TOKEN, _real_counterpart, array_leaf_sorts, bound_combination_refutes, constant_value,
     expand_polynomial, integer_divisor, integer_tightened, is_array_sort, is_carrier_sort, is_uninterpreted_sort,
     linear_combination_refutes, numeral_value, polynomial_refutation, RECOGNIZER_KINDS, SET_OPERATORS,
-    datatype_closure, datatype_fields, enumeration_constructors, map_parameters, require_subset,
+    carrier_sort_name, datatype_closure, datatype_fields, enumeration_constructors, is_datatype_instance,
+    map_parameters, require_subset,
 )
 
 
@@ -380,6 +381,23 @@ def _sort_text(sexpr):
     raise ProofExportError("unsupported sort in the clause log")
 
 
+def _datatype_symbol_key(name, sort):
+    """A constructor, accessor, or recognizer in a structural key: its name, and its datatype's if an instance's."""
+    return "%s %s" % (name, sort.sexpr()) if is_datatype_instance(sort) else str(name)
+
+
+def _instance_text(sexpr):
+    """A part of a logged instance sort, as Z3 writes the sort expression."""
+    if isinstance(sexpr, str):
+        return sexpr
+    return "(%s)" % " ".join(_instance_text(part) for part in sexpr)
+
+
+def _sort_rendering(sort):
+    """The rendering of a sort of the input that _sort_text gives a logged one: z3py's, an instance's expression."""
+    return sort.sexpr() if is_datatype_instance(sort) else str(sort)
+
+
 class _Terms:
     """Build z3 expressions for log terms inside the context of the parsed input."""
 
@@ -391,7 +409,16 @@ class _Terms:
         self.functions = {}  # uninterpreted functions and predicates of the input, by name
         self.sorts = set()   # names of the input's uninterpreted sorts and datatypes
         self.datatypes = set()  # names of the input's datatypes and of the datatypes of their fields
-        self.recognizers = {}  # the recognizer of each datatype constructor, by the constructor's name
+        self.datatype_names = set()  # their names as the log declares them, an instance's by its datatype's
+        self.recognizers = {}  # the recognizers of each datatype constructor, by the constructor's name
+        # The constructors and accessors of the instances of a parametric
+        # datatype share their names ((Option Int) and (Option Real) both have
+        # some and val): the declarations of each name, of which the log's
+        # term picks one by the sorts of its arguments or of its position
+        # (_overloaded). A name with one declaration is in constants or
+        # functions as well.
+        self.overloads = {}
+        self.carriers = {}  # the input's uninterpreted sorts and datatypes, by their rendering (_sort_rendering)
         self.array_sorts = {}  # the input's array sorts, by z3py's rendering
         # Whether the log takes a default value over an index sort other than
         # Int and Real, which Lean's _default does not cover (_Replay.run).
@@ -439,25 +466,81 @@ class _Terms:
     def _add_carrier(self, sort):
         """Record an uninterpreted sort or datatype of the input, with a datatype's constructors and accessors."""
         self.sorts.add(sort.name())
-        if sort.kind() != z3.Z3_DATATYPE_SORT or sort.name() in self.datatypes:
+        self.carriers[_sort_rendering(sort)] = sort
+        if sort.kind() != z3.Z3_DATATYPE_SORT or carrier_sort_name(sort) in self.datatypes:
             return
         # The log names every constructor and accessor of a datatype and of
         # the datatypes of its fields, used by the input or not (the datatype
         # solver's case splits and eta), and the sorts of the fields.
         for name, datatype in datatype_closure(sort).items():
-            self.sorts.add(name)
+            if name in self.datatypes:
+                continue  # reached before, as a leaf or through another datatype's fields
+            self.sorts.add(datatype.name())
             self.datatypes.add(name)
+            self.datatype_names.add(datatype.name())
+            self.carriers[_sort_rendering(datatype)] = datatype
             for index, (constructor, accessors) in enumerate(zip(enumeration_constructors(datatype),
                                                                  datatype_fields(datatype))):
-                if accessors:
-                    self.functions[str(constructor.name())] = constructor
-                else:
-                    self.constants[str(constructor.name())] = constructor()
-                self.recognizers[str(constructor.name())] = datatype.recognizer(index)
+                self._add_symbol(constructor)
+                recognizers = self.recognizers.setdefault(str(constructor.name()), [])
+                if not any(recognizer.eq(datatype.recognizer(index)) for recognizer in recognizers):
+                    # One per instance: build picks the one of its argument's sort.
+                    recognizers.append(datatype.recognizer(index))
                 for accessor in accessors:
-                    self.functions[str(accessor.name())] = accessor
+                    self._add_symbol(accessor)
                     if is_uninterpreted_sort(accessor.range()):
                         self.sorts.add(accessor.range().name())
+                        self.carriers[_sort_rendering(accessor.range())] = accessor.range()
+
+    def _add_symbol(self, decl):
+        """Record a datatype's constructor or accessor (a nullary constructor as a constant) by name (overloads)."""
+        name = str(decl.name())
+        candidates = self.overloads.setdefault(name, [])
+        if any(candidate.eq(decl) for candidate in candidates):
+            return
+        candidates.append(decl)
+        if len(candidates) > 1:
+            self.constants.pop(name, None)
+            self.functions.pop(name, None)
+        elif decl.arity():
+            self.functions[name] = decl
+        else:
+            self.constants[name] = decl()
+
+    def _ambiguous(self, sexpr):
+        """Whether a log term is a nullary constructor that several instances have (its sort is its position's)."""
+        return (isinstance(sexpr, str) and sexpr not in self.defined
+                and len(self.overloads.get(_symbol(sexpr), ())) > 1
+                and all(candidate.arity() == 0 for candidate in self.overloads[_symbol(sexpr)]))
+
+    def sort_text(self, sexpr):
+        """_sort_text, and an instance of an input's parametric datatype, (Option Int), by its sort expression.
+
+        That is how _sort_rendering renders the input's instances: z3py names
+        every instance by its datatype's name alone.
+        """
+        if (isinstance(sexpr, list) and len(sexpr) >= 2 and isinstance(sexpr[0], str)
+                and _symbol(sexpr[0]) in self.datatype_names):
+            return _instance_text(sexpr)
+        return _sort_text(sexpr)
+
+    def _log_sort(self, sexpr):
+        """The input's sort a logged sort names, or None."""
+        try:
+            return self.carriers.get(self.sort_text(sexpr))
+        except ProofExportError:
+            return None
+
+    def _overloaded(self, name, arguments, expected):
+        """The one declaration of an overloaded name that applies to arguments (None: not yet built) at expected."""
+        candidates = [candidate for candidate in self.overloads[name]
+                      if candidate.arity() == len(arguments)
+                      and (expected is None or candidate.range().eq(expected))
+                      and all(argument is None or argument.sort().eq(candidate.domain(index))
+                              for index, argument in enumerate(arguments))]
+        if len(candidates) != 1:
+            raise ProofExportError("ambiguous or ill-sorted constructor or accessor in the clause log: %s" % name)
+        return candidates[0]
 
     def _subtract(self, arguments):
         if len(arguments) == 2:
@@ -465,8 +548,12 @@ class _Terms:
         array = (z3.Ast * len(arguments))(*[argument.as_ast() for argument in arguments])
         return z3.ArithRef(z3.Z3_mk_sub(self.context.ref(), len(arguments), array), self.context)
 
-    def build(self, sexpr, integer=None):
+    def build(self, sexpr, integer=None, expected=None):
         """Build a log term; integer, when known, is whether it is Int-valued (for its numerals).
+
+        expected, when known, is the term's sort: a nullary constructor that
+        several instances of a parametric datatype have is the one of that
+        sort ((= o none), (insert 1 nil); see _overloaded).
 
         Definitions of an arithmetic sort pass it down (define). Once an
         assertion folds to false, Z3 logs the remaining assertions
@@ -498,10 +585,18 @@ class _Terms:
             name = _symbol(sexpr)
             if name in self.constants:
                 return self.constants[name]
+            if self._ambiguous(sexpr) and expected is not None:
+                return self._overloaded(name, [], expected)()
             raise ProofExportError("the clause log uses an undeclared or fresh symbol: %s" % sexpr)
         if not sexpr:
             raise ProofExportError("empty application in the clause log")
         head = sexpr[0]
+        if head == "as" and len(sexpr) == 3 and isinstance(sexpr[1], str) and _symbol(sexpr[1]) in self.overloads:
+            # (as nil (List Int)), a constructor qualified by its sort.
+            sort = self._log_sort(sexpr[2])
+            if sort is None:
+                raise ProofExportError("constructor of an unknown sort in the clause log: %s" % sexpr[1])
+            return self._overloaded(_symbol(sexpr[1]), [], sort)()
         if head in ("forall", "exists", "lambda"):
             # Z3's rewriter expands an equality between stores over constant
             # arrays whose index sort may be finite into a quantified
@@ -559,11 +654,14 @@ class _Terms:
             return result
         if (isinstance(head, list) and len(head) == 3 and head[:2] == ["_", "is"] and isinstance(head[2], str)
                 and _symbol(head[2]) in self.recognizers and len(sexpr) == 2):
-            # ((_ is c) t), the recognizer of a datatype constructor.
-            try:
-                return self.recognizers[_symbol(head[2])](self.build(sexpr[1]))
-            except z3.Z3Exception:
-                raise ProofExportError("ill-sorted recognizer application in the clause log") from None
+            # ((_ is c) t), the recognizer of a datatype constructor (of the
+            # instance of t's sort).
+            argument = self.build(sexpr[1])
+            recognizers = [recognizer for recognizer in self.recognizers[_symbol(head[2])]
+                           if recognizer.domain(0).eq(argument.sort())]
+            if len(recognizers) != 1:
+                raise ProofExportError("ill-sorted recognizer application in the clause log")
+            return recognizers[0](argument)
         if (isinstance(head, list) and len(head) == 3 and head[0] == "as" and isinstance(head[1], str)
                 and head[1] in _SET_HEADS):
             # A set operator printed with its sort, ((as union (Array I Bool))
@@ -598,11 +696,37 @@ class _Terms:
             constructor = self.functions[_symbol(head)]
             sorts = [{z3.Z3_INT_SORT: True, z3.Z3_REAL_SORT: False}.get(constructor.domain(index).kind())
                      for index in range(len(sorts))]
-        arguments = [self.build(argument, sort) for argument, sort in zip(sexpr[1:], sorts)]
-        count = len(arguments)
-        function = self.functions.get(_symbol(head))
-        if function is not None and function.arity() != count:
+        overloaded = _symbol(head) in self.overloads and _symbol(head) not in self.functions \
+            and _symbol(head) not in self.constants
+        deferred = {position for position, argument in enumerate(sexpr[1:]) if self._ambiguous(argument)}
+        if overloaded and expected is not None:
+            # A constructor of the instance of its position's sort: its
+            # numeral fields take the sorts of that instance's domain.
+            candidates = [candidate for candidate in self.overloads[_symbol(head)]
+                          if candidate.range().eq(expected) and candidate.arity() == len(sorts)]
+            if len(candidates) == 1:
+                sorts = [{z3.Z3_INT_SORT: True, z3.Z3_REAL_SORT: False}.get(candidates[0].domain(index).kind())
+                         for index in range(len(sorts))]
+        arguments = [None if position in deferred else self.build(argument, sort)
+                     for position, (argument, sort) in enumerate(zip(sexpr[1:], sorts))]
+        function = (self._overloaded(_symbol(head), arguments, expected) if overloaded
+                    else self.functions.get(_symbol(head)))
+        if function is not None and function.arity() != len(arguments):
             raise ProofExportError("wrong number of arguments for %s in the clause log" % head)
+        if deferred:
+            # Nullary constructors several instances have: of the sort their
+            # position takes, in the function's domain or as the other
+            # arguments of an equality, a distinct, or an ite's branches.
+            known = [argument for position, argument in enumerate(arguments)
+                     if argument is not None and (head != "ite" or position > 0)]
+            for position in deferred:
+                sort = (function.domain(position) if function is not None
+                        else known[0].sort() if head in ("=", "distinct", "ite") and known
+                        else expected if head == "ite" else None)
+                if sort is None:
+                    raise ProofExportError("ambiguous constructor in the clause log: %s" % sexpr[1 + position])
+                arguments[position] = self.build(sexpr[1 + position], expected=sort)
+        count = len(arguments)
         try:
             return function(*arguments) if function is not None else self._apply(head, count, arguments)
         except (z3.Z3Exception, AttributeError):
@@ -774,8 +898,9 @@ class _Terms:
         if sort == "Proof":
             self.hints[name] = sexpr
             return
-        expr = self.build(sexpr, {"Int": True, "Real": False}.get(sort) if isinstance(sort, str) else None)
-        if str(expr.sort()) != _sort_text(sort):  # The log quotes sort names the way it quotes symbols.
+        expr = self.build(sexpr, {"Int": True, "Real": False}.get(sort) if isinstance(sort, str) else None,
+                          self._log_sort(sort))
+        if _sort_rendering(expr.sort()) != self.sort_text(sort):  # The log quotes sort names the way it quotes symbols.
             raise ProofExportError("definition %s has sort %s, declared %s" % (name, expr.sort(), sort))
         self.defined[name] = expr
 
@@ -1529,9 +1654,12 @@ class _Normalizer:
         if kind in RECOGNIZER_KINDS:
             kind = z3.Z3_OP_DT_IS  # is-c and (_ is c) are one predicate
         positive = (kind, tuple(self._key(child, True) for child in expr.children()),
-                    str(expr.decl().name()) if kind in (z3.Z3_OP_UNINTERPRETED, z3.Z3_OP_DT_CONSTRUCTOR,
-                                                        z3.Z3_OP_DT_ACCESSOR)
-                    else str(expr.decl().params()[0].name()) if kind == z3.Z3_OP_DT_IS
+                    str(expr.decl().name()) if kind == z3.Z3_OP_UNINTERPRETED
+                    else _datatype_symbol_key(expr.decl().name(), expr.sort()) if kind == z3.Z3_OP_DT_CONSTRUCTOR
+                    else _datatype_symbol_key(expr.decl().name(), expr.arg(0).sort())
+                    if kind == z3.Z3_OP_DT_ACCESSOR
+                    else _datatype_symbol_key(expr.decl().params()[0].name(), expr.arg(0).sort())
+                    if kind == z3.Z3_OP_DT_IS
                     else str(numeral_value(expr)) if kind == z3.Z3_OP_ANUM
                     else _parameter_names(expr.decl()) if kind in (z3.Z3_OP_ARRAY_MAP, z3.Z3_OP_CONST_ARRAY)
                     else "")
@@ -2545,13 +2673,16 @@ class _Replay:
             elif head == "declare-datatypes":
                 # (declare-datatypes ((S 0) ...) (constructors ...)): only the
                 # input's datatypes and those of their fields, whose
-                # constructors and accessors _Terms already knows.
+                # constructors and accessors _Terms already knows; a
+                # parametric one generically, ((Option 1)) ((par (k!00) ...)),
+                # and its terms at the input's instances.
                 if (len(command) != 3 or not isinstance(command[1], list)
                         or any(not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[0], str)
-                               or entry[1] != "0" for entry in command[1])):
+                               or not isinstance(entry[1], str) or not entry[1].isdecimal()
+                               for entry in command[1])):
                     raise ProofExportError("malformed datatype declaration in the clause log")
                 for entry in command[1]:
-                    if _symbol(entry[0]) not in terms.datatypes:
+                    if _symbol(entry[0]) not in terms.datatypes | terms.datatype_names:
                         raise ProofExportError("the clause log declares a datatype absent from the input: %s"
                                                % entry[0])
             elif head == "define-const":

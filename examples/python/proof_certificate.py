@@ -440,14 +440,10 @@ def query_snapshot(source, query=None):
                 raise ProofExportError("only uninterpreted sorts of arity 0 are supported")
             if name == "define-sort":
                 _check_sort_definition(tokens)
-            if name in ("declare-datatype", "declare-datatypes") and (
-                    "par" in tokens or (name == "declare-datatypes" and tokens[3:4] not in (["("], [")"]))):
-                # An instance of a parametric datatype keeps the datatype's own
-                # name, so (E Int) and (E Bool) would share one certificate sort.
-                # SMT-LIB 2.6 writes the parameters with par; 2.5 lists them
-                # first, (declare-datatypes (T) ((E A B))), where the
-                # non-parametric form starts with () and 2.6 with ((E 0) ...).
-                raise ProofExportError("parametric datatypes are not supported")
+            # Parametric datatypes (SMT-LIB 2.6's par, and 2.5's parameters
+            # first, (declare-datatypes (T) ((E A B)))) are accepted: each
+            # instance is a datatype of its own, named by its sort expression
+            # in the certificate (carrier_sort_name).
             scopes[-1].append((name, text))
         else:
             raise ProofExportError("unsupported SMT-LIB command: %s" % name)
@@ -718,6 +714,23 @@ def is_carrier_sort(sort):
     return is_uninterpreted_sort(sort) or sort.kind() == z3.Z3_DATATYPE_SORT
 
 
+def is_datatype_instance(sort):
+    """Whether a sort is an instance of a parametric datatype, (Option Int) or Z3's (List Int)."""
+    return sort.kind() == z3.Z3_DATATYPE_SORT and sort.sexpr().startswith("(")
+
+
+def carrier_sort_name(sort):
+    """The certificate's name of an uninterpreted sort or a datatype: the input's name, or an instance's expression.
+
+    Every instance of a parametric datatype is a datatype of its own, whose
+    constructors and accessors share their names with the other instances'
+    but not their sorts: (Option Int) and (Option Real) are two sorts of the
+    certificate. z3py names both Option, so an instance is named by its sort
+    expression, (Option Int) (nested: (Pair (Option Int) Int)).
+    """
+    return sort.sexpr() if is_datatype_instance(sort) else sort.name()
+
+
 def enumeration_constructors(sort):
     """The constructor declarations of a datatype sort, in declaration order."""
     return [sort.constructor(i) for i in range(sort.num_constructors())]
@@ -732,26 +745,34 @@ def datatype_fields(sort):
 def datatype_closure(sort):
     """The datatype sorts a datatype's values are built from: itself and those of its fields, transitively.
 
-    Returns them by name, or raises ProofExportError for a field of a sort no
-    fragment supports. A datatype may be recursive, mutual recursion
-    included: the Lean encoding states that every value of a datatype is one
-    constructor applied to its fields, that accessors read the fields back,
-    and that a constructor's value is deeper than its arguments of recursive
-    fields (acyclicity, proof_to_lean._datatype_fields).
+    Returns them by their certificate names (carrier_sort_name, an
+    instance's by its sort expression), or raises ProofExportError for a
+    field of a sort no fragment supports. A datatype may be recursive,
+    mutual recursion included: the Lean encoding states that every value of a
+    datatype is one constructor applied to its fields, that accessors read
+    the fields back, and that a constructor's value is deeper than its
+    arguments of recursive fields (acyclicity,
+    proof_to_lean._datatype_fields). A parametric datatype is taken at its
+    instances, whose fields have the parameters' sorts. Every sort reached,
+    field sorts included, has its name checked (_require_sort_name): an
+    instance's certificate name is its sort expression, which no other
+    sort's may imitate.
     """
     found, pending = {}, [sort]
     while pending:
         current = pending.pop()
-        if current.name() in found:
+        if carrier_sort_name(current) in found:
             continue
-        found[current.name()] = current
+        _require_sort_name(current)
+        found[carrier_sort_name(current)] = current
         for accessors in datatype_fields(current):
             for accessor in accessors:
                 field = accessor.range()
                 if field.kind() == z3.Z3_DATATYPE_SORT:
                     pending.append(field)
-                elif not (is_uninterpreted_sort(field) or field.kind() in (z3.Z3_BOOL_SORT, z3.Z3_INT_SORT,
-                                                                           z3.Z3_REAL_SORT)):
+                elif is_uninterpreted_sort(field):
+                    _require_sort_name(field)
+                elif field.kind() not in (z3.Z3_BOOL_SORT, z3.Z3_INT_SORT, z3.Z3_REAL_SORT):
                     raise ProofExportError("unsupported sort: %s (field %s of datatype %s; fields of datatypes are "
                                            "Int, Real, Bool, uninterpreted sorts, and datatypes)"
                                            % (field, accessor.name(), current))
@@ -985,6 +1006,8 @@ def array_sort_name(sort, sorts=None):
         if not is_carrier_sort(component):
             names.append(name)  # Int, Real, or Bool.
             continue
+        if is_datatype_instance(component):
+            raise ProofExportError("unsupported sort: %s (arrays over an instance of a parametric datatype)" % sort)
         if name in _RESERVED_SORTS or re.search(r"[\s()|]", name):
             raise ProofExportError("unsupported array index or element sort name: %s" % name)
         if sorts is not None:
@@ -1007,6 +1030,18 @@ def mentions_arrays(assertions):
     return False
 
 
+def _require_sort_name(candidate):
+    """Reject an uninterpreted sort's or a datatype's name that the certificate could confuse with another sort's.
+
+    Its name must not be reserved nor have a parenthesis (a quoted symbol):
+    the certificate names an array sort (Array I E) and an instance of a
+    parametric datatype by its sort expression, (Option Bool), which such a
+    name could imitate. An instance is checked by its datatype's name.
+    """
+    if candidate.name() in _RESERVED_SORTS or "(" in candidate.name() or ")" in candidate.name():
+        raise ProofExportError("unsupported uninterpreted sort name: %s" % candidate.name())
+
+
 def _require_uninterpreted_sort(candidate, sorts):
     """Check an uninterpreted sort's name and record it in sorts.
 
@@ -1014,11 +1049,9 @@ def _require_uninterpreted_sort(candidate, sorts):
     them all as one type, which is sound for unsatisfiability (see the
     exporter README), while the certificate keeps every sort name so the
     reconstructor can check that the proof is well-sorted. A name with a
-    parenthesis (a quoted symbol) is rejected: the certificate names an
-    array sort (Array I E), which such a name could imitate.
+    parenthesis (a quoted symbol) is rejected (_require_sort_name).
     """
-    if candidate.name() in _RESERVED_SORTS or "(" in candidate.name() or ")" in candidate.name():
-        raise ProofExportError("unsupported uninterpreted sort name: %s" % candidate.name())
+    _require_sort_name(candidate)
     sorts.add(candidate.name())
 
 
@@ -1067,6 +1100,21 @@ def _require_unique_symbol(decl, symbols):
     """
     name = str(decl.name())
     if not symbols.setdefault(name, decl).eq(decl):
+        raise ProofExportError("symbol declared with several signatures: %s" % name)
+
+
+def _require_datatype_symbol(decl, sort, symbols):
+    """Reject a constructor or accessor name that is another symbol's: an uninterpreted one, or another datatype's.
+
+    The instances of one parametric datatype share their constructor and
+    accessor names (some of (Option Int) and of (Option Real)); the
+    certificate tells them apart by their sorts, and the clause log by the
+    sorts of their arguments (or of their position, for a nullary
+    constructor). Any other sharing is rejected as for uninterpreted symbols
+    (_require_unique_symbol).
+    """
+    name = str(decl.name())
+    if name in symbols or symbols.setdefault(("datatype", name), sort.name()) != sort.name():
         raise ProofExportError("symbol declared with several signatures: %s" % name)
 
 
@@ -1181,7 +1229,7 @@ def classify_fragment(assertions):
                 real = real or component.kind() == z3.Z3_REAL_SORT
                 integer = integer or component.kind() == z3.Z3_INT_SORT
                 if is_enumeration_sort(component):
-                    datatypes[component.name()] = component
+                    datatypes[carrier_sort_name(component)] = component
             if decl.kind() == z3.Z3_OP_CONST_ARRAY:
                 # ((as const (Array I E)) v), the constant function in Lean.
                 # Over Int and Real indices the array solver relates it to
@@ -1218,9 +1266,9 @@ def classify_fragment(assertions):
         # not: the certificate and the clause log name them, and the Lean
         # encoding states that the sort has exactly the values they build.
         for constructor, accessors in zip(enumeration_constructors(sort), datatype_fields(sort)):
-            _require_unique_symbol(constructor, symbols)
+            _require_datatype_symbol(constructor, sort, symbols)
             for accessor in accessors:
-                _require_unique_symbol(accessor, symbols)
+                _require_datatype_symbol(accessor, sort, symbols)
                 integer = integer or accessor.range().kind() == z3.Z3_INT_SORT
                 real = real or accessor.range().kind() == z3.Z3_REAL_SORT
     if pseudo_boolean and (integer or real or sorts or functions or arrays):
@@ -1477,8 +1525,8 @@ def _encode_proof(assertions, proof, integer=False):
             return "Int"
         if sort.eq(proof_sort):
             return "Proof"
-        if is_uninterpreted_sort(sort) and sort.name() not in _RESERVED_SORTS:
-            return sort.name()  # The certificate keeps the input's own sort name.
+        if is_carrier_sort(sort) and sort.name() not in _RESERVED_SORTS:
+            return carrier_sort_name(sort)  # The certificate keeps the input's own sort name.
         raise ProofExportError("unsupported native proof sort: %s" % sort)
 
     roots = list(assertions) + [proof]
@@ -1555,7 +1603,7 @@ class DagBuilder:
     def sort_name(self, sort):
         name = self._SORTS.get(sort.kind())
         if name is None and is_carrier_sort(sort) and sort.name() not in _RESERVED_SORTS:
-            name = sort.name()  # The certificate keeps the input's own sort name.
+            name = carrier_sort_name(sort)  # The certificate keeps the input's own sort name.
         if name is None and sort.kind() == z3.Z3_ARRAY_SORT:
             name = array_sort_name(sort)
         if name is None:

@@ -6109,6 +6109,40 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### Parametric datatypes through the clause log (2026-12-03)
+
+Parametric datatypes were rejected by the frontend ("parametric datatypes
+are not supported"), and Z3's predeclared `(List T)`, which z3py reads as
+an instance, by the replay ("malformed datatype declaration in the clause
+log": the log declares the datatype generically, `(declare-datatypes
+((List 1)) ((par (k!00) ...)))`, and writes its terms at the instance).
+Each instance is now a datatype of its own: the certificate names it by its
+sort expression, `(Option Int)` (`carrier_sort_name`; z3py names every
+instance `Option`), the frontend admits a constructor or accessor name
+shared by the instances of one datatype only, and the replay picks a shared
+name's declaration by the sorts of its arguments, or for a nullary
+constructor (`(= o none)`, `(insert 1 nil)`) by the sort of its position
+(the other side of an equality, the function's domain, a definition's
+declared sort), keying the replay's atoms by name and instance. The
+reconstructor qualifies the names of an instance's constructors and
+accessors by the instance (`_qualified`) in its tables, its one-declaration
+rule, and the datatype fields, so the encoding and its soundness argument
+apply per instance unchanged. A certificate sort name belongs to one sort:
+the exporter rejects every other sort name with a parenthesis, field sorts
+the datatype closure reaches included (a quoted `|(Option Bool)|` could
+otherwise pose as the instance), and the reconstructor rejects an input
+in which two different sorts get one certificate name. The replay
+registers each datatype once, however often the input reaches it (as a
+term's sort and as another datatype's field), and so each recognizer once
+per instance. Arrays over an
+instance stay rejected ("unsupported sort"). Tests: `test_proof_to_lean_parametric.py` (Z3's
+List, records with one and two parameters, Option at Int, Real, and an
+uninterpreted sort, two Option instances sharing `val`, a recursive
+parametric stack, a nested instance, the four formerly rejected parametric
+inputs, all verified in Lean; swapped instances, a changed parameter, an
+instance renamed throughout, and a quoted enumeration posing as an
+instance rejected).
+
 ### Recursive datatypes through the clause log (2026-12-03)
 
 Recursive datatypes (lists, trees, mutually recursive datatypes) were

@@ -189,7 +189,7 @@ other index sorts than Int and Real, default values that are arrays, maps of
 other functions (*, conversions,
 uninterpreted functions of four or more arguments) or over arrays of arrays, and as-array are rejected.
 Enumeration datatypes (declare-datatype or declare-datatypes whose
-constructors are all nullary, not parametric) count as uninterpreted sorts,
+constructors are all nullary) count as uninterpreted sorts,
 so an input with one is in a UF fragment: constants, functions, predicates,
 and ite over the enumeration, its constructors, and its recognizers
 ((_ is c) t or SMT-LIB 2.5's (is-c t), which is (= t c)) are accepted,
@@ -200,15 +200,19 @@ ite, select, equality, and extensionality, and over Int or Real indices
 constant arrays of an enumeration and the default values of arrays built
 from them by store and ite. Datatypes whose constructors take fields
 (records, tagged unions, and recursive datatypes such as lists and trees,
-mutual recursion included; not parametric, with fields of sort Int, Real,
-Bool, an uninterpreted sort, or such a datatype) count as
+mutual recursion included, with fields of sort Int, Real, Bool, an
+uninterpreted sort, or such a datatype) count as
 uninterpreted sorts too: constants, functions, predicates, and ite over
 them, their constructors, accessors (atoms of the linear forms over Int and
 Real fields), and recognizers ((_ is c) t is t equal to c applied to the
 fields of t, read by c's accessors) are accepted, through the clause log
 only; the Int and Real fields of the input's datatypes count for its
-fragment even where no term reads them. A field of another sort, a field update, an array of such a datatype, an
-array indexed by an enumeration, an array of an enumeration nested in
+fragment even where no term reads them. A parametric datatype (par,
+SMT-LIB 2.5's parameters first, Z3's (List T)) is taken at its instances,
+each a datatype of its own, named by its sort expression ((Option Int)) in
+the certificate, whose constructors and accessors are told apart by their
+sorts. A field of another sort, a field update, an array of such a
+datatype or of an instance, an array indexed by an enumeration, an array of an enumeration nested in
 another array (as its
 rows or indices), maps of arrays of an enumeration and the default value of
 an array constant or application of one, and a distinct with more arguments than its
