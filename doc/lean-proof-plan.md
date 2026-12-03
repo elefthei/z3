@@ -6109,6 +6109,30 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### Integer div and mod by a term (2026-12-03)
+
+`(div x y)` and `(mod x y)` with a divisor that is not a constant were
+rejected ("integer div is supported only by a nonzero constant"), because
+Lean's `x / 0 = 0` and `x % 0 = x` are not SMT-LIB's unspecified values. A
+div or mod by a term is now rendered by its SMT-LIB definition,
+`ite (y = 0) (_div0 x) (x / y)` (`_mod0` and `%` for mod), and the theorem
+quantifies over the functions `_div0 _mod0 : Int -> Int` like over the
+valuation, so it holds whatever a model divides by zero to; away from zero,
+SMT-LIB's div and mod are Lean's Euclidean `/` and `%`. Lemmas get the
+library facts per dividend and divisor (`Int.mul_ediv_add_emod`,
+`Int.emod_nonneg`, `Int.emod_lt` under `y != 0`, plus `Int.zero_ediv`,
+`Int.mul_ediv_cancel`, `Int.emod_neg` for Z3's zero-dividend, factor-
+cancelling, and negated-divisor axioms), and grind proves Z3's `arith`
+axioms from them. For such an input the replay keeps Z3's clauses over a
+division by zero instead of leaving them out, reading its `div0` and `mod0`
+as div and mod (any lemma Z3 states for an arbitrary `div0` holds for this
+one, and Lean proves each). A divisor that is the constant zero and `rem` by
+a term stay rejected; inputs with constant divisors keep the old filter.
+Tests: `test_proof_to_lean_division.py` (nl41, nl43, issue-1683, and eight
+constructed inputs verified in Lean; two certificates hand-built from
+satisfiable inputs, `y = 0` with `div x y = 1` and with `mod x y != x`,
+fail in Lean).
+
 ### Arrays of datatypes with fields (2026-12-03)
 
 Arrays whose element sort is a datatype with fields (records, tagged
