@@ -662,6 +662,21 @@ class _Terms:
             if len(recognizers) != 1:
                 raise ProofExportError("ill-sorted recognizer application in the clause log")
             return recognizers[0](argument)
+        if (isinstance(head, list) and len(head) == 3 and head[:2] == ["_", "update-field"]
+                and isinstance(head[2], str) and len(sexpr) == 3):
+            # ((_ update-field a) x v), the update of field a of x (of the
+            # instance of x's sort), its value of the field's sort.
+            value = self.build(sexpr[1])
+            accessors = [accessor for accessor in self.overloads.get(_symbol(head[2]), ())
+                         if accessor.kind() == z3.Z3_OP_DT_ACCESSOR and accessor.domain(0).eq(value.sort())]
+            if len(accessors) != 1:
+                raise ProofExportError("ill-sorted field update in the clause log")
+            field = self.build(sexpr[2], {z3.Z3_INT_SORT: True, z3.Z3_REAL_SORT: False}.get(
+                accessors[0].range().kind()), accessors[0].range())
+            if not field.sort().eq(accessors[0].range()):
+                raise ProofExportError("ill-sorted field update in the clause log")
+            return z3.ExprRef(z3.Z3_datatype_update_field(self.context.ref(), accessors[0].ast, value.as_ast(),
+                                                          field.as_ast()), self.context)
         if (isinstance(head, list) and len(head) == 3 and head[0] == "as" and isinstance(head[1], str)
                 and head[1] in _SET_HEADS):
             # A set operator printed with its sort, ((as union (Array I Bool))
@@ -1659,7 +1674,7 @@ class _Normalizer:
                     else _datatype_symbol_key(expr.decl().name(), expr.arg(0).sort())
                     if kind == z3.Z3_OP_DT_ACCESSOR
                     else _datatype_symbol_key(expr.decl().params()[0].name(), expr.arg(0).sort())
-                    if kind == z3.Z3_OP_DT_IS
+                    if kind in (z3.Z3_OP_DT_IS, z3.Z3_OP_DT_UPDATE_FIELD)
                     else str(numeral_value(expr)) if kind == z3.Z3_OP_ANUM
                     else _parameter_names(expr.decl()) if kind in (z3.Z3_OP_ARRAY_MAP, z3.Z3_OP_CONST_ARRAY)
                     else "")
@@ -2393,6 +2408,33 @@ class _Replay:
                 # The hint lists the equality the axiom propagates, like the
                 # axioms above; the node stands for the logged clause as it is.
                 lemma_literals = list(literals)
+            if name == "datatype":
+                # The logged clause may have lost hint literals false at
+                # the base level (the update axiom ((_ is c) x) -> ((_ is c)
+                # (upd x v)) under the unit ((_ is c) x) is logged as its
+                # conclusion alone): the lemma is then the logged clause and
+                # those complements, the logged clause derived from it by
+                # unit propagation. Where that fails, the lemma stays the
+                # logged clause, as before.
+                logged = {self.literal_key(literal) for literal in literals}
+                missing = []
+                for _, literal in pairs:
+                    complement = _complement(literal)
+                    reversed_complement = _reversed_equality(complement)
+                    if self.literal_key(complement) not in logged and (
+                            reversed_complement is None or self.literal_key(reversed_complement) not in logged):
+                        missing.append(complement)
+                if missing:
+                    extended = list(literals) + list({literal.get_id(): literal for literal in missing}.values())
+                    lemma_node = self.dag.node(self.dag.rule(z3.Z3_OP_PR_TH_LEMMA, "th-lemma", 0, ["datatype"]),
+                                               [self.dag.expression(self.clause_formula(extended))])
+                    entry = self.add_clause(lemma_node, extended)
+                    try:
+                        return self.rup(literals, None if dependencies is None else dependencies + [entry])
+                    except ProofExportError:
+                        pass
+                    finally:
+                        self.delete_clause(self.clauses[entry][1]) if entry in self.clauses else None
             declaration = self.dag.rule(z3.Z3_OP_PR_TH_LEMMA, "th-lemma", 0, parameters)
             lemma = self.dag.node(declaration, [self.dag.expression(self.clause_formula(lemma_literals))])
             if default_map:

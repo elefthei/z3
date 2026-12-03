@@ -211,7 +211,11 @@ fragment even where no term reads them. A parametric datatype (par,
 SMT-LIB 2.5's parameters first, Z3's (List T)) is taken at its instances,
 each a datatype of its own, named by its sort expression ((Option Int)) in
 the certificate, whose constructors and accessors are told apart by their
-sorts. A field of another sort, a field update, an array of such a
+sorts. A field update ((_ update-field a) x v) is the value a's
+constructor builds from x's fields with a's replaced by v when x is built
+by that constructor, and x otherwise: in Lean, that ite over the
+constructor's eta equation, so no field of the interpretation is added. A
+field of another sort, an array of such a
 datatype or of an instance, an array indexed by an enumeration, an array of an enumeration nested in
 another array (as its
 rows or indices), maps of arrays of an enumeration and the default value of

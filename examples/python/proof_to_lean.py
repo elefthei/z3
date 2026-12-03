@@ -32,7 +32,7 @@ import tempfile
 import z3
 
 from proof_certificate import (
-    RECOGNIZER_KINDS, SET_OPERATORS, ProofExportError, _rounded, array_leaf_sorts, array_sort_name,
+    RECOGNIZER_KINDS, SET_OPERATORS, ProofExportError, update_field, _rounded, array_leaf_sorts, array_sort_name,
     bound_combination_refutes,
     carrier_sort_name, datatype_closure, datatype_fields, enumeration_constructors, expand_polynomial,
     integer_tightened, is_carrier_sort, is_enumeration_sort,
@@ -1658,6 +1658,11 @@ def _parameters(kind, name, parameters):
         if any(re.fullmatch(r"-?(0|[1-9][0-9]*)", parameter) is None for parameter in parameters):
             raise ReconstructionError("pseudo-Boolean parameters must be integers: %s" % name)
         return tuple(parameters)
+    if kind == z3.Z3_OP_DT_UPDATE_FIELD:
+        # The accessor of the updated field, by name (_bind_input checks it).
+        if len(parameters) != 1 or not parameters[0]:
+            raise ReconstructionError("a field update takes one accessor: %s" % name)
+        return tuple(parameters)
     if kind != z3.Z3_OP_PR_TH_LEMMA:
         if parameters:
             raise ReconstructionError("invalid or parameterized native declaration")
@@ -1817,6 +1822,12 @@ def _declaration(raw, sorts):
             # checks it against the input's declaration of the datatype.
             if not _accessor_signature(name, domain, parameters, sorts):
                 raise ReconstructionError("invalid datatype accessor declaration: %s" % name)
+        elif kind == z3.Z3_OP_DT_UPDATE_FIELD:
+            # ((_ update-field a) x v): x of the datatype, v of a's field
+            # sort; _bind_input checks a against the input's datatype.
+            if (name != "update-field" or len(domain) != 2 or domain[0] != raw["range"]
+                    or domain[1] not in argument_sorts or _array_components(domain[1]) is not None):
+                raise ReconstructionError("invalid datatype field update declaration")
         elif kind != z3.Z3_OP_UNINTERPRETED or any(argument not in argument_sorts for argument in domain):
             raise ReconstructionError("unsupported uninterpreted-sort declaration: %s" % name)
     elif raw["range"] in _ARITH_SORTS:
@@ -2266,6 +2277,7 @@ def _bind_input(source, graph, fragment=None, query=0):
     constructors = {}  # certificate constructor -> (its name, its sort)
     signatures = {}  # certificate constructor -> the domains it is declared with
     accessors = {}  # certificate accessor -> (its name, its datatype sort, its field's sort)
+    updates = set()  # (accessor name, datatype sort, field sort) of the certificate's field updates
     # Each constructor and accessor has one declaration: the Lean encoding
     # makes that declaration a function (_datatype_symbols), and a second
     # one would be a symbol of its own, rendered by another encoding.
@@ -2309,6 +2321,10 @@ def _bind_input(source, graph, fragment=None, query=0):
                     name, decl.domain[0], decl.range):
                 raise ReconstructionError("accessor used with two signatures: %s" % name)
             _single_declaration(declared, "accessor", qualified, node.declaration)
+        elif decl.kind == z3.Z3_OP_DT_UPDATE_FIELD:
+            # An update, told apart by the accessor of its field (checked below).
+            name = decl.parameters[0]
+            updates.add((name, decl.range, decl.domain[1]))
         terms[index] = intern(decl.kind, name, decl.range, (terms[arg] for arg in node.arguments))
     for declaration in maps:
         # The function a map applies is a symbol of the input like an
@@ -2392,6 +2408,8 @@ def _bind_input(source, graph, fragment=None, query=0):
             name = str(decl.name())
         elif decl.kind() in RECOGNIZER_KINDS:
             name = str(decl.params()[0].name())
+        elif decl.kind() == z3.Z3_OP_DT_UPDATE_FIELD:
+            name = update_field(decl)
         if decl.kind() == z3.Z3_OP_ARRAY_MAP:
             name = " ".join(parameters)
         kind = z3.Z3_OP_DT_IS if decl.kind() in RECOGNIZER_KINDS else decl.kind()  # as the certificate writes it
@@ -2413,6 +2431,10 @@ def _bind_input(source, graph, fragment=None, query=0):
                                       % (sort, name))
         if any(name in table for table in tables.values()):
             raise ReconstructionError("symbol used with two sorts: %s" % name)
+    for name, sort, field in updates:
+        # The updated field is one of the input's datatype, of the value's sort.
+        if (name, field) not in (entry for row in fields.get(sort, ()) for entry in row):
+            raise ReconstructionError("not a field of the input's datatype %s: %s" % (sort, name))
     for qualified, (name, sort, field) in accessors.items():
         if (name, field) not in (entry for row in fields.get(sort, ()) for entry in row):
             raise ReconstructionError("not an accessor of the input's datatype %s: %s" % (sort, name))
@@ -2736,16 +2758,46 @@ def _enumeration_cases(graph, sort, value, prefix="_m."):
                         for constructor in graph.datatypes[sort]], "False")
 
 
-def _construction(graph, sort, constructor, value, prefix="_m."):
-    """The value a constructor of a datatype sort builds from the fields of value: c, or (c (a1 value) ...)."""
+def _construction(graph, sort, constructor, value, prefix="_m.", replaced=None):
+    """The value a constructor of a datatype sort builds from the fields of value: c, or (c (a1 value) ...).
+
+    replaced, (position, rendered), puts the rendered value in place of the
+    field at position (rendered as a Lean term of the field's type).
+    """
     row = graph.datatype_fields[sort][graph.datatypes[sort].index(constructor)]
     if not row:
         return "%sctors %d" % (prefix, graph.constructor_index(constructor, sort))
     reads = []
-    for accessor, field in row:
+    for position, (accessor, field) in enumerate(row):
         read = "(%s%s [%s])" % (prefix, graph.datatype_heads[_qualified(accessor, sort)], value)
+        if replaced is not None and position == replaced[0]:
+            read = replaced[1]
         reads.append("(%s%s %s)" % (prefix, _FIELD_INJECTIONS[field], read) if field in _FIELD_INJECTIONS else read)
     return "(%s%s [%s])" % (prefix, graph.datatype_heads[_qualified(constructor, sort)], ", ".join(reads))
+
+
+def _update(graph, node, term, formula):
+    """The Lean term of a field update ((_ update-field a) x v), by SMT-LIB's definition.
+
+    With c the constructor of the field a at position i: when x is built by
+    c (x = c (a1 x) ... (an x), as a recognizer of c states), c applied to
+    x's fields with the i-th replaced by v; otherwise x. Only the input's
+    constructor and accessors are used, so no field of the interpretation
+    is added: the update means in Lean what it means in every model.
+    """
+    sort, (value, field) = graph.decl(node).range, graph.arguments(node)
+    accessor = graph.decl(node).parameters[0]
+    for constructor, row in zip(graph.datatypes[sort], graph.datatype_fields[sort]):
+        positions = [position for position, (name, _) in enumerate(row) if name == accessor]
+        if positions:
+            break
+    else:
+        raise ReconstructionError("not a field of the input's datatype %s: %s" % (sort, accessor))
+    rendered = term(value)
+    replacement = term(field) if graph.is_term(field) else formula(field)
+    return "(@ite _m.U (%s = %s) (Classical.propDecidable _) %s %s)" % (
+        rendered, _construction(graph, sort, constructor, rendered),
+        _construction(graph, sort, constructor, rendered, replaced=(positions[0], replacement)), rendered)
 
 
 def _enumeration_helpers(graph, reachable, atom_indices, variable_indices, folded=False):
@@ -2795,6 +2847,19 @@ def _enumeration_helpers(graph, reachable, atom_indices, variable_indices, folde
             if proof is not None:
                 helpers.append("  have _ec%d : %s := %s" % (
                     node, _enumeration_cases(graph, graph.decl(node).range, child(node)), proof))
+            continue
+        if graph.kind(node) == z3.Z3_OP_DT_UPDATE_FIELD:
+            # An update reads the fields of its value (_update): the cases of
+            # those of a datatype sort, which dt_select's guard needs.
+            value, sort = graph.arguments(node)[0], graph.decl(node).range
+            for row in graph.datatype_fields[sort]:
+                if graph.decl(node).parameters[0] not in (accessor for accessor, _ in row):
+                    continue
+                for accessor, field in row:
+                    if field in graph.datatypes:
+                        helpers.append("  have _eu%d_%s := _m.enum_fcases_%d [%s]" % (
+                            node, len(helpers), variable_indices[graph.datatype_symbols[_qualified(accessor, sort)]],
+                            child(value)))
             continue
         if graph.kind(node) != z3.Z3_OP_UNINTERPRETED or _is_field_constructor(graph, graph.nodes[node].declaration):
             continue
@@ -3101,6 +3166,8 @@ def _term_body(graph, node, variable_indices, term=None, formula=None):
     if kind == z3.Z3_OP_DT_ACCESSOR:
         # Accessors are functions of the interpretation (_datatype_symbols).
         raise ReconstructionError("accessor not encoded as a function: %s" % graph.decl(node).name)
+    if kind == z3.Z3_OP_DT_UPDATE_FIELD:
+        return _update(graph, node, term, formula)
     if kind == z3.Z3_OP_ITE:
         # The instance's proposition is inferred from the condition.
         return "(@ite %s %s (Classical.propDecidable _) %s %s)" % (
@@ -12038,6 +12105,7 @@ def reconstruct(source, certificate):
         definitions = late if graph.generic and node in defaults else lines
         if graph.is_term(node):
             if graph.kind(node) in (z3.Z3_OP_ITE, z3.Z3_OP_ABS, z3.Z3_OP_STORE, z3.Z3_OP_ARRAY_EXT,
+                                    z3.Z3_OP_DT_UPDATE_FIELD,
                                     z3.Z3_OP_ARRAY_DEFAULT) or any(
                     arg in classical for arg in graph.arguments(node)) or (
                     graph.kind(node) == z3.Z3_OP_ARRAY_MAP and graph.decl(node).parameters[0] == "ite"):

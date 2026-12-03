@@ -1103,6 +1103,24 @@ def _require_unique_symbol(decl, symbols):
         raise ProofExportError("symbol declared with several signatures: %s" % name)
 
 
+def update_field(decl):
+    """The name of the accessor a field update ((_ update-field a) x v) writes, a."""
+    parameters = decl.params()
+    if (decl.kind() != z3.Z3_OP_DT_UPDATE_FIELD or len(parameters) != 1
+            or not isinstance(parameters[0], z3.FuncDeclRef) or parameters[0].kind() != z3.Z3_OP_DT_ACCESSOR):
+        raise ProofExportError("unsupported field update: %s" % decl.name())
+    return str(parameters[0].name())
+
+
+def _require_update(expr):
+    """Check a field update: of an accessor of the value's datatype, with a value of the field's sort."""
+    update_field(expr.decl())
+    accessor = expr.decl().params()[0]
+    if (expr.num_args() != 2 or not accessor.domain(0).eq(expr.sort()) or not expr.arg(0).sort().eq(expr.sort())
+            or not expr.arg(1).sort().eq(accessor.range())):
+        raise ProofExportError("unsupported field update: %s" % expr.sexpr())
+
+
 def _require_datatype_symbol(decl, sort, symbols):
     """Reject a constructor or accessor name that is another symbol's: an uninterpreted one, or another datatype's.
 
@@ -1145,8 +1163,6 @@ def classify_fragment(assertions):
         if not z3.is_app(expr):
             raise ProofExportError("only quantifier-free expressions are supported")
         decl = expr.decl()
-        if decl.kind() == z3.Z3_OP_DT_UPDATE_FIELD:
-            raise ProofExportError("datatype field updates are not supported: %s" % decl.name())
         if decl.kind() == z3.Z3_OP_DISTINCT and is_enumeration_sort(expr.arg(0).sort()):
             _require_small_pigeonhole(expr)
         if decl.kind() == z3.Z3_OP_UNINTERPRETED:
@@ -1208,8 +1224,13 @@ def classify_fragment(assertions):
             # of arrays of an enumeration (checked as the array is visited)
             # and default values of them.
             datatypes.update(datatype_closure(expr.sort()))
+            # A field update ((_ update-field a) x v) is the value its
+            # constructor builds from x's fields with a's replaced by v when
+            # x is built by that constructor, and x otherwise (SMT-LIB).
+            if decl.kind() == z3.Z3_OP_DT_UPDATE_FIELD:
+                _require_update(expr)
             if decl.kind() in (z3.Z3_OP_UNINTERPRETED, z3.Z3_OP_ITE, z3.Z3_OP_DT_CONSTRUCTOR, z3.Z3_OP_SELECT,
-                               z3.Z3_OP_ARRAY_DEFAULT, z3.Z3_OP_DT_ACCESSOR):
+                               z3.Z3_OP_ARRAY_DEFAULT, z3.Z3_OP_DT_ACCESSOR, z3.Z3_OP_DT_UPDATE_FIELD):
                 if decl.kind() == z3.Z3_OP_ARRAY_DEFAULT:
                     _require_default(expr)
                 _require_uninterpreted_sort(expr.sort(), sorts)
@@ -1662,6 +1683,8 @@ class DagBuilder:
                 map_parameters(expr)  # A parameter (union's) is the array sort, the declaration's range.
             elif decl.kind() in RECOGNIZER_KINDS:
                 name = str(decl.params()[0].name())  # A recognizer is named by its constructor.
+            elif decl.kind() == z3.Z3_OP_DT_UPDATE_FIELD:
+                parameters = (update_field(decl),)  # the accessor of the updated field, by name
             elif decl.params() and decl.kind() not in (z3.Z3_OP_DT_CONSTRUCTOR, z3.Z3_OP_DT_ACCESSOR):
                 # (A constructor's parameter is the constructor itself, an
                 # accessor's its field, both named by the declaration, whose

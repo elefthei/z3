@@ -6109,6 +6109,32 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### Datatype field updates through the clause log (2026-12-03)
+
+`((_ update-field a) x v)` was rejected by the frontend ("datatype field
+updates are not supported"), although Z3 refutes such inputs at once: its
+rewriter removes the update under an accessor or a recognizer, and keeps
+it otherwise with `datatype` hints of the update's axioms. The frontend
+accepts an update over any certified datatype (recursive ones and
+instances included) and writes its declaration with the accessor of the
+updated field as its one parameter; the replay builds the term
+(`Z3_datatype_update_field`, the accessor chosen by the value's sort) and
+keys it by accessor and instance; the reconstructor checks the accessor
+against the input's datatype. In Lean the update is SMT-LIB's definition
+written out, no field of the interpretation added: `if x = c (a1 x) ... (an
+x) then c (a1 x) ... v ... (an x) else x` over the input's constructor and
+accessors, which holds in the model of `_datatype_fields` as the
+recognizer's eta does. The lemma helpers state the cases of the fields an
+update reads that `dt_select`'s guard needs. A `datatype` hint whose logged
+clause lost literals false at the base level (the update axiom `((_ is c)
+x) -> ((_ is c) (upd x v))` under the unit `((_ is c) x)` is logged as its
+conclusion) is now the logged clause with those complements, from which
+the replay derives the logged clause by unit propagation (before, Lean was
+asked to prove the logged clause alone, and rightly failed). Hand-built
+certificates stating that an update writes the field of another
+constructor, or leaves every value unchanged, fail in Lean. Tests:
+`test_proof_to_lean_update_field.py`.
+
 ### Parametric datatypes through the clause log (2026-12-03)
 
 Parametric datatypes were rejected by the frontend ("parametric datatypes
