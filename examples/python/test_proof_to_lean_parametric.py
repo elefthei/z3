@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import z3
 
@@ -290,6 +291,19 @@ class TestParametricSortNames(unittest.TestCase):
         source = clash_source(self.name)
         self._assert_satisfiable(source)
         _assert_never_published(self, source, clash_certificate(source, self.name))
+
+    def test_the_reconstructor_rejects_a_name_shared_by_two_sorts(self):
+        # The reconstructor's own guard, with the frontend's name check
+        # (proof_certificate._require_sort_name, which rejects the quoted
+        # name first) patched out: two different sorts of the input with one
+        # certificate name are an explicit ReconstructionError (iter-008
+        # review), not one encoding for both.
+        source = clash_source(self.name)
+        certificate = clash_certificate(source, self.name)
+        with mock.patch.object(proof_certificate, "_require_sort_name", lambda *arguments, **keywords: None,
+                               create=True):
+            with self.assertRaises(proof_to_lean.ReconstructionError):
+                proof_to_lean.reconstruct(source, copy.deepcopy(certificate))
 
     def test_an_instance_renamed_throughout_is_never_published(self):
         # Every (Option Int) of two_option_instances' certificate written as

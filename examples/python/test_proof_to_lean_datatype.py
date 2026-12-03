@@ -162,6 +162,30 @@ DATATYPE_INPUTS = {
 (assert (distinct a b c d e))
 (check-sat)
 """,
+    # A datatype nested in another and used directly, with recognizers in
+    # the clause log (iter-008 review: a replay that registered Shape's
+    # recognizers once as a leaf and again through W's closure rejected
+    # these with "ill-sorted recognizer application in the clause log").
+    "nested_and_direct_with_recognizers": """(declare-sort S 0)
+(declare-datatypes ((Shape 0)) (((circle (radius Int)) (square (side Int) (tag S)) (empty))))
+(declare-datatypes ((W 0)) (((w (sh Shape) (b Bool)))))
+(declare-const x Shape)
+(declare-const y W)
+(assert (= (sh y) x))
+(assert (not ((_ is circle) x)))
+(assert (not ((_ is square) x)))
+(assert (not (= x empty)))
+(check-sat)
+""",
+    "nested_and_direct_one_recognizer": """(declare-datatypes ((Shape 0)) (((circle (radius Int)) (empty))))
+(declare-datatypes ((W 0)) (((w (sh Shape)))))
+(declare-const x Shape)
+(declare-const y W)
+(assert (= (sh y) x))
+(assert (not ((_ is circle) x)))
+(assert (not (= x empty)))
+(check-sat)
+""",
 }
 
 # The fragment of each input whose terms settle it: datatypes with fields
@@ -240,6 +264,14 @@ class TestDatatypeValidation(unittest.TestCase):
     def setUpClass(cls):
         if not _z3_available():
             raise unittest.SkipTest("the z3 executable is required for the clause log")
+
+    def test_nested_datatypes_used_directly_export(self):
+        # Each datatype's recognizers are known once, whichever way the
+        # replay reaches it (as a leaf, through another's fields, or both).
+        for name in ("nested_and_direct_with_recognizers", "nested_and_direct_one_recognizer"):
+            with self.subTest(name=name):
+                certificate = proof_certificate.export_clause_log_certificate(DATATYPE_INPUTS[name])
+                self.assertIn("datatype", _hints(certificate))
 
     def test_clause_log_certificates_carry_datatype_hints(self):
         # The refutations rest on the datatype solver: its hints are kept,
