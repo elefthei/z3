@@ -1037,8 +1037,12 @@ drops those unit clauses, so proof_clause_log.trim_clause_log returns the
 trimmed text together with the log it was cut from, and build_certificate
 replays that one, with a warning and within the same time limit, when the
 trimmed one lacks them). A clause the log assumes on nlsat's word
-("; assumed", hint nlsat-assumed) is an nla th-lemma too when its literals
-have a refutation, and otherwise tied to the assertions by a cnf lemma
+("; assumed", hint nlsat-assumed) is an nla th-lemma too when its literals,
+or those with the complements of the hint's facts (which the logged clause
+may have lost, as a lemma of the nonlinear solver does; the logged clause
+then follows by unit propagation), have a refutation (the trimmer drops
+the hints, and build_certificate replays the untrimmed log when a trimmed
+one assumes a clause without one), and otherwise tied to the assertions by a cnf lemma
 like any other assumed clause, which gets the same proof when its literals
 are bounds (a conflict of asserted bounds). A simplex conflict resting on
 a bound the nonlinear solver propagated is logged as a coefficient-free

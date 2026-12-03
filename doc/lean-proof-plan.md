@@ -5386,6 +5386,30 @@ Lean there as before, and `square_against_its_root` is rejected by the
 exporter (`arith assumed nlsat`); of 24 probe inputs 11 fail at the base
 and verify, none that verified fails. No sweep of the legacy path was run.
 
+### Clauses assumed on nlsat's word with their hint's facts (2026-12-03)
+
+A clause Z3's nonlinear solver (nlsat) decides is logged as an assumption
+after an `nlsat-assumed` hint and a `; assumed $h` comment, and, like an
+`nla` lemma (round 4), it loses the literals false at the base level: nl37
+q2 assumes the unit `(<= x (- 2))` on the facts `(= (* x x) 2)` and
+`(<= x (- 1))`. The replay skipped the comment, so it tied the bare unit
+to the assertions with a `cnf` lemma, which Lean could not prove (the
+square, and in the other inputs congruence through a function). The
+replay now keeps that comment (`_sexpressions(text, assumed=True)`), reads
+the hint's pairs (`_Terms.assumed_hint`), and `_Replay.assume` first tries
+the lemmas `_nonlinear_lemma` tries (`_hinted_polynomial_lemma`): the
+logged clause, then with the complements of the hint's facts, the logged
+clause derived by unit propagation. The hint only proposes the lemma; the
+polynomial refutation is found again, the reconstructor re-derives it, and
+Lean proves it. Z3's trimmer drops the hints and the comments, so a
+trimmed log that assumes a clause not given by an assertion while the log
+it was cut from has `nlsat-assumed` hints raises `TrimmedAwayError` and
+the untrimmed log is replayed. Tests: `test_proof_to_lean_nlsat_assumed.py`
+(nl37 q2 and q5, now without a `cnf` lemma, and four inputs where a square
+or a product selects a function's branch, all verified in Lean; a hint
+without the fact the clause needs certifies nothing). Not covered: a cut
+over a cube (`cube_eight`).
+
 ### Nonlinear lemmas whose hint reverses a unit's equality (2026-12-03)
 
 SBV's rationals, a record `(SBV.Rational num den)` compared by cross

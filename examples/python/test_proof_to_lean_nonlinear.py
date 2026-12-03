@@ -186,11 +186,10 @@ PRODUCT_AND_ITS_REAL_IMAGE = ("(declare-const x Real)\n" + _INTS + "(assert (> (
                               "(assert (> x 2.5))\n(assert (< (* n m) 3))\n" + _CHECK)
 
 # Positive factors with a negative product: Z3's nlsat refutes it and the
-# log assumes its clause without a hint the replay could check. The replay
-# ties an assumed clause to the assertions by a cnf lemma, whatever assumed
-# it, so the certificate states (m > 0 and n > 0 and m n < 0) -> false as a
-# lemma for Lean (proved from the product of the two bounds:
-# test_proof_to_lean_nla.py).
+# log assumes its clause on an nlsat-assumed hint. With the hint's facts the
+# clause is a lemma about the product of the two bounds, an nla th-lemma
+# (test_proof_to_lean_nlsat_assumed.py), rather than a cnf lemma tying it to
+# the assertions.
 ASSUMED_BY_NLSAT = _INTS + "(assert (> m 0))\n(assert (> n 0))\n(assert (< (* m n) 0))\n" + _CHECK
 # No square is 2: every refutation rests on the nonlinear solver, and on the
 # integers (the reals have a root).
@@ -533,7 +532,7 @@ class TestProductValidation(unittest.TestCase):
 
     def test_a_clause_assumed_by_nlsat_is_a_lemma_for_lean(self):
         certificate = _export(ASSUMED_BY_NLSAT)
-        self.assertIn(("cnf",), _hints(certificate))
+        self.assertEqual(_hints(certificate), {("nla",)})
         text = proof_to_lean.reconstruct(ASSUMED_BY_NLSAT, certificate)
         self.assertNotIn("sorry", text)
         self.assertEqual(text.count("\ntheorem unsat "), 1)

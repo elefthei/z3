@@ -38,7 +38,11 @@ from proof_certificate import (
 
 
 class TrimmedAwayError(ProofExportError):
-    """A trimmed log lacks clauses the replay needs; the untrimmed log may have them (_Replay._nonlinear_lemma)."""
+    """A trimmed log lacks clauses or hints the replay needs; the untrimmed log may have them.
+
+    See _Replay._nonlinear_lemma (unit clauses) and _Replay.assume (the
+    nlsat-assumed hints of assumed clauses).
+    """
 
 
 class TrimmedLog(str):
@@ -201,8 +205,19 @@ def run_clause_log(z3_executable, assertion_text, timeout=None, memory=None):
         return Path(log).read_text(encoding="utf-8")
 
 
-def _sexpressions(text):
-    """Parse the log into nested lists of tokens, one per top-level command."""
+# The comment Z3 writes before a clause it assumes on a solver's word,
+# naming the hint ("; assumed $31"), kept by _sexpressions as the command
+# [_ASSUMED, "$31"] when asked.
+_ASSUMED_COMMENT = re.compile(r"^;\s*assumed\s+(\S+)\s*$")
+_ASSUMED = ";assumed"
+
+
+def _sexpressions(text, assumed=False):
+    """Parse the log into nested lists of tokens, one per top-level command.
+
+    Comments are skipped, except, with assumed, a top-level "; assumed $h"
+    comment, which becomes the command [_ASSUMED, "$h"].
+    """
     stack, position = [[]], 0
     while position < len(text):
         match = _TOKEN.match(text, position)
@@ -210,7 +225,12 @@ def _sexpressions(text):
             raise ProofExportError("unsupported token in the clause log at character %d" % position)
         position = match.end()
         token = match.group()
-        if token.isspace() or token.startswith(";"):
+        if token.startswith(";"):
+            comment = _ASSUMED_COMMENT.match(token) if assumed and len(stack) == 1 else None
+            if comment is not None:
+                stack[0].append([_ASSUMED, comment.group(1)])
+            continue
+        if token.isspace():
             continue
         if token == "(":
             stack.append([])
@@ -998,6 +1018,26 @@ class _Terms:
             if not z3.is_bool(literal):
                 raise ProofExportError("%s hint literal is not Boolean" % name)
         return name, pairs
+
+    def assumed_hint(self, name):
+        """The coefficient-literal pairs of an nlsat-assumed hint named by a "; assumed" comment, or None.
+
+        The literals are the facts the nonlinear solver (nlsat) rests an
+        assumed clause on. None for any other hint, a malformed one, one over
+        a division by zero, or literals the replay does not build: the
+        clause is then tied to the assertions as any assumed clause.
+        """
+        sexpr = self.hints.get(name) if isinstance(name, str) else None
+        if (not isinstance(sexpr, list) or sexpr[:1] != ["nlsat-assumed"] or len(sexpr) < 3 or len(sexpr) % 2 == 0
+                or self.divides_by_zero(sexpr)):
+            return None
+        arguments = sexpr[1:]
+        try:
+            pairs = [(_number(arguments[index]), self.build(arguments[index + 1]))
+                     for index in range(0, len(arguments), 2)]
+        except ProofExportError:
+            return None
+        return pairs if all(z3.is_bool(literal) for _, literal in pairs) else None
 
     def dependencies(self, sexpr):
         if isinstance(sexpr, str) and sexpr in self.hints:
@@ -1857,6 +1897,9 @@ class _Replay:
         self.root = None
         self.logged_clauses = {}
         self.trimmed = False
+        # Whether the log is a trimmed one cut from a log with nlsat-assumed
+        # hints, which the trimmer drops with their "; assumed" comments (assume).
+        self.assumed_hints_trimmed = False
         self.uncertified = {}    # proof node of an axiom nothing certifies -> why (_require_certified)
         self.nonlinear = False   # whether the nonlinear solver left a lemma in the log (_nonlinear_lemma)
         self.default_maps = set()  # those of them that state the default value of a map
@@ -1982,7 +2025,7 @@ class _Replay:
 
     # -- assumptions -----------------------------------------------------
 
-    def assume(self, literals):
+    def assume(self, literals, assumed=None):
         """Tie an assumed clause to an original assertion.
 
         In order of preference: the identical formula, an equivalent formula
@@ -1993,6 +2036,10 @@ class _Replay:
         _CHECKED_CONJUNCTS), leaf conjuncts that imply the clause together
         (_implying_leaves), bridged with a cnf theory lemma too.
         Tautological clauses need no source and become def-axiom nodes.
+        A clause assumed on the nonlinear solver's word (assumed: the
+        coefficient-literal pairs of its nlsat-assumed hint) is first tried
+        as a polynomial lemma with the facts the hint lists
+        (_hinted_polynomial_lemma).
         """
         formula = self.clause_formula(literals)
         if _tautology(literals):
@@ -2011,7 +2058,16 @@ class _Replay:
             return self._derive_assumption(assertion, position, conjunct, formula)
         # A clause Z3 assumed on its nonlinear solver's word (nlsat) is no
         # assertion's: when its literals have a polynomial refutation it is a
-        # theorem about the products, an nla th-lemma as in infer.
+        # theorem about the products, an nla th-lemma as in infer. The logged
+        # clause may have lost the literals false at the base level, those of
+        # the facts its hint lists, as an nla lemma does (_nonlinear_lemma).
+        if assumed:
+            justified = self._hinted_polynomial_lemma(assumed, literals)
+            if justified is not None:
+                return justified[0]
+        elif self.assumed_hints_trimmed:
+            raise TrimmedAwayError("the trimmed log drops the nlsat-assumed hints of its assumed clauses "
+                                   "(the untrimmed log has them): %s" % formula)
         lemma = self._polynomial_lemma(literals)
         if lemma is not None:
             return lemma
@@ -2517,6 +2573,25 @@ class _Replay:
         of the certificate.
         """
         self.nonlinear = True
+        justified = self._hinted_polynomial_lemma(pairs, literals)
+        if justified is not None:
+            return justified
+        declaration = self.dag.rule(z3.Z3_OP_PR_TH_LEMMA, "th-lemma", 0, [name])
+        lemma = self.dag.node(declaration, [self.dag.expression(self.clause_formula(literals))])
+        self.uncertified[lemma] = ("the refutation uses a lemma of the nonlinear solver, "
+                                   "which is not certified: %s" % name)
+        return lemma, list(literals)
+
+    def _hinted_polynomial_lemma(self, pairs, literals):
+        """(node, literals) proving a clause of the nonlinear solvers from a polynomial lemma, or None.
+
+        The lemma is the logged clause, or the clause of the complements of
+        the hint's literals (pairs), with or without the logged literals,
+        whichever has a polynomial refutation first (_polynomial_lemma); the
+        logged clause is then derived from it by unit propagation. The hint
+        only proposes the lemma: the refutation is found again, and nothing
+        is made of a hint whose literals do not refute.
+        """
         candidates = [list(literals)]
         if pairs and all(z3.is_bool(literal) for _, literal in pairs):
             # A literal the lemma rests on twice (an equality, as its two
@@ -2566,11 +2641,7 @@ class _Replay:
                         "(the untrimmed log has them): %s" % error) from None
             finally:
                 self.delete_clause(self.clauses[entry][1]) if entry in self.clauses else None
-        declaration = self.dag.rule(z3.Z3_OP_PR_TH_LEMMA, "th-lemma", 0, [name])
-        lemma = self.dag.node(declaration, [self.dag.expression(self.clause_formula(literals))])
-        self.uncertified[lemma] = ("the refutation uses a lemma of the nonlinear solver, "
-                                   "which is not certified: %s" % name)
-        return lemma, list(literals)
+        return None
 
     def rup(self, literals, dependencies=None):
         """Derive a clause by unit propagation, as hypotheses, resolutions, and a lemma."""
@@ -2700,6 +2771,7 @@ class _Replay:
 
     def run(self, text):
         terms = _Terms(self.context, self.assertions)
+        self.assumed_hints_trimmed = "nlsat-assumed" in getattr(text, "untrimmed", "")
         # Boolean variables of the sat core that have no expression are logged
         # as fresh constants k!<n>, for example goal2sat's internal true literal
         # when a Boolean unit is asserted. The clauses assuming them are not
@@ -2708,11 +2780,16 @@ class _Replay:
         # inference is still justified, and any inference mentioning such a
         # literal is rejected when it is built.
         phantoms = set()
-        for command in _sexpressions(text):
+        assumed = None  # the hint named by a "; assumed" comment, for the assume after it
+        for command in _sexpressions(text, assumed=True):
             self._check_deadline()
             if not command or not isinstance(command[0], str):
                 raise ProofExportError("malformed clause log command")
             head = command[0]
+            hint_name, assumed = assumed, None
+            if head == _ASSUMED:
+                assumed = command[1]
+                continue
             annotation, dependencies = None, None
             if head in ("assume", "infer") and len(command) > 1:
                 annotation = terms.dependencies(command[-1])
@@ -2787,7 +2864,7 @@ class _Replay:
                         raise ProofExportError("the clause log assumes a clause over a division by zero: %s"
                                                % _text(part))
                 literals = [terms.build(part) for part in command[1:]]
-                node = self.assume(literals)
+                node = self.assume(literals, terms.assumed_hint(hint_name))
                 for literal in literals:
                     self.ensure_gates(literal)
                 entry = self.add_clause(node, literals)

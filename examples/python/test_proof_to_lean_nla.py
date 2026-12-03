@@ -107,14 +107,20 @@ NLA_INPUTS = {name: (fragment, source + _CHECK) for name, (fragment, source) in 
 # lemmas with a polynomial proof. Both are exported, and Lean rejects both.
 # A square of a sum is no product of two facts of the lemma nor the square
 # of an atom: Z3's rewriter settles the input, in a rewrite Lean does not
-# prove. That no square is 2 needs the integers: the nonlinear solver's own
-# lemma has a refutation, and the clause the log assumes ((* m m) = 2
-# implies m <= -2, which lost the literals nlsat split on) is tied to the
-# assertion by a cnf lemma that has none.
+# prove. That no cube is 2 needs the integers: the nonlinear solver's own
+# lemma has a refutation, and the clause the log assumes on nlsat's word is
+# over the cube, which no product of two facts reaches, so it is tied to the
+# assertion by a cnf lemma that has none. (That no square is 2 or 3 is
+# certified: the clause nlsat assumes is a polynomial lemma with the facts
+# of its hint, test_squares_without_an_integer_root_verify.)
 NOT_CERTIFIED = {
     "square_of_a_sum": (_INTS + "(assert (< (+ (* m m) (* 2 m n) (* n n)) 0))\n" + _CHECK, set(), 0),
-    "square_is_two": (SQUARE_IS_TWO, {"cnf", "nla"}, 1),
+    "cube_is_two": (_INTS + "(assert (= (* m m m) 2))\n" + _CHECK, {"cnf", "nla"}, 1),
 }
+# Squares no integer has, which every refutation rests on the nonlinear
+# solver for: certified, with no cnf lemma.
+SQUARES_WITHOUT_A_ROOT = {"square_is_two": SQUARE_IS_TWO,
+                          "square_is_three": _INTS + "(assert (= (* m m) 3))\n" + _CHECK}
 
 # Seeds of test_proof_to_lean_nonlinear.random_product_instance that failed
 # in Lean before (a cut, a bound, or an assumed clause over products) and
@@ -238,10 +244,8 @@ def _not_certified(name):
     """The certificate of an input that stays outside, as the exporter writes it: none is rejected there."""
     source, _, _ = NOT_CERTIFIED[name]
     with warnings.catch_warnings():
-        # The nonlinear solver's last lemma on square_is_two is the empty clause, a theory axiom
-        # without premises, which Z3's trimmer refuses: the replay then reads the untrimmed log,
-        # with a warning. Nowhere else is a fallback expected.
-        warnings.simplefilter("ignore" if name == "square_is_two" else "error", RuntimeWarning)
+        # No fallback to the untrimmed log is expected.
+        warnings.simplefilter("error", RuntimeWarning)
         return _export(source)
 
 
@@ -549,6 +553,25 @@ class TestNonlinearLemmaLeanIntegration(unittest.TestCase):
         lean_test_support.prefetch(checks)
         for position, (source, certificate) in enumerate(checks):
             with self.subTest(log=position):
+                _, report = lean_test_support.check(self, source, certificate)
+                self.assertTrue(_STANDARD_AXIOMS in report or "does not depend on any axioms" in report, report)
+
+    def test_squares_without_an_integer_root_verify(self):
+        # The clause nlsat assumes ((* m m) = 2 implies m <= -2, which lost
+        # the literals of its hint's facts) is an nla lemma with them.
+        checks = []
+        for name, source in SQUARES_WITHOUT_A_ROOT.items():
+            with warnings.catch_warnings():
+                # The nonlinear solver's last lemma is the empty clause, a theory axiom without
+                # premises, which Z3's trimmer refuses: the replay reads the untrimmed log.
+                warnings.simplefilter("ignore", RuntimeWarning)
+                certificate = _export(source)
+            with self.subTest(name=name):
+                self.assertEqual({hint[0] for hint in _hints(certificate)}, {"nla"})
+            checks.append((source, certificate))
+        lean_test_support.prefetch(checks)
+        for name, (source, certificate) in zip(SQUARES_WITHOUT_A_ROOT, checks):
+            with self.subTest(name=name):
                 _, report = lean_test_support.check(self, source, certificate)
                 self.assertTrue(_STANDARD_AXIOMS in report or "does not depend on any axioms" in report, report)
 
