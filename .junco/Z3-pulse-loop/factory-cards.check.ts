@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { Analysis } from './evaluation.ts';
 import type { RepairSummary, TargetSummary } from './continuous-types.ts';
 import type { Witness } from './discovery.ts';
-import { baselineCard, card, errorCard, nextCard, proofsCard, repairCard, selectedCard, solverCard, targetsCard, verdictCard, type Card } from './factory-cards.ts';
+import { baselineCard, card, errorCard, laneCard, proofsCard, repairCard, selectedCard, solverCard, startedCard, targetsCard, verdictCard, type Card } from './factory-cards.ts';
 
 // The Monitor's task predicate (junco-frontend client/state.ts isTask): only such payloads render as Spec/Text.
 const isTask=(p:unknown)=>typeof p==='object' && p!==null && typeof (p as Card).text==='string' && typeof (p as Card).kind==='string' &&
@@ -50,7 +50,12 @@ const v=keep(verdictCard('target',5,'empty','No reviewed insertion sites for thi
 assert.equal(first(v),'Round 5 empty: No reviewed insertion sites for this parent');assert.ok(v.text.endsWith('extra row'));
 const e=keep(errorCard('certificates','Solver not built\nstack'));
 assert.equal(e.kind,'proofs');assert.equal(first(e),'certificates error: Solver not built');
-assert.equal(keep(nextCard('Next: retry in 60 s.')).text,'Next: retry in 60 s.');
+const lane=keep(laneCard('certificates','Z3 proof terms for cohort qfff #1\nPushed abc to PR #11947'));
+assert.equal(lane.kind,'proofs');assert.equal(lane.text,'Z3 proof terms for cohort qfff #1\nPushed abc to PR #11947');
+assert.equal(keep(laneCard('checker','Round 2: checker baseline build at ffffffffffff')).kind,'checker');
+const st=keep(startedCard(7,sel));
+assert.equal(first(st),'Round 7: host verifying the ProofAuthor answer');assert.equal(st.kind,'target');
+assert.equal(st.text.split('\n')[1],first(sel));assert.deepEqual(st.history,history);
 
 // Summary line stays short; whole card stays bounded.
 const long=keep(card('checker',['x'.repeat(500),'y'.repeat(7000)],'spec'));

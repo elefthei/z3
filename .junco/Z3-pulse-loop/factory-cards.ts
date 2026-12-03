@@ -75,4 +75,7 @@ export const verdictCard=(kind:string,iteration:number,outcome:string,reason:str
   card(kind,[`Round ${iteration} ${outcome}: ${one(reason,80)}`,`Reason: ${reason}`,`Head: ${head}`,...extra],'Host verdict for one checker round.');
 export const errorCard=(lane:string,reason:string)=>
   card(lane==='certificates'?'proofs':'checker',[`${lane} error: ${one(reason.split('\n')[0]!,90)}`,reason],'Host-side failure in this lane.');
-export const nextCard=(text:string)=>card('next',[text],'What this lane does after the result above.');
+/** What a lane is doing now. Record re-issues one per lane with every result so both stay in Running. */
+export const laneCard=(lane:string,text:string)=>card(lane==='certificates'?'proofs':'checker',text.split('\n'),'What this lane is doing now. Re-issued with every result.');
+export const startedCard=(iteration:number,assigned:Card)=>card(assigned.kind,[`Round ${iteration}: host verifying the ProofAuthor answer`,...assigned.text.split('\n')],
+  'Host verification of a ProofAuthor answer: strict checker rebuild, re-measure of the assignment, then the 242-case control.',assigned.history);

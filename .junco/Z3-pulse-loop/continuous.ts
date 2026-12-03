@@ -16,18 +16,18 @@ import { startBaseline, openRepairRound } from './continuous-repair.ts';
 import { openTargetRound } from './continuous-target.ts';
 import { buildSolver, produceCertificates } from './continuous-certificates.ts';
 import { must, prCandidateFailure } from './evaluation.ts';
-import { baselineCard, errorCard, nextCard, one, proofsCard, repairCard, selectedCard, solverCard, targetsCard, verdictCard, type Card } from './factory-cards.ts';
+import { baselineCard, errorCard, laneCard, one, proofsCard, repairCard, selectedCard, solverCard, startedCard, targetsCard, verdictCard, type Card } from './factory-cards.ts';
 import type { CampaignRuntime, ProofRound } from './continuous-types.ts';
 import type { ProofTask } from './target.ts';
 
 type Lane='certificates'|'checker';
-// certificates: solver|measured|error; checker: baseline|assigned|verified|exhausted|deferred|empty|error|suspended
+// certificates: solver|measured|error; checker: baseline|assigned|started|verified|exhausted|deferred|empty|error|suspended
 export type Event=Card & {lane:Lane;status:string;next:string;details:Record<string,unknown>};
 type Action={event:Event;assignment?:{role:'ProofAuthor'|'TargetGenerator';task:ProofTask}};
 type Target=Awaited<ReturnType<typeof openTargetRound>>;
 const backoff=60_000, restartAfter=15*60_000;
 const event=(lane:Lane,status:string,card:Card,next:string,details:Record<string,unknown>={}):Event=>({...card,lane,status,next,details});
-const failed=(lane:Lane,reason:string)=>event(lane,'error',errorCard(lane,reason),'Next: retry in 60 s.',{reason});
+const failed=(lane:Lane,reason:string)=>event(lane,'error',errorCard(lane,reason),'Retrying in 60 s',{reason});
 // Verified private proofs are pushed to the head branch of this PR; nothing else is published.
 const PR={number:11947,remote:'https://github.com/elefthei/z3.git',branch:'pr/continuous-pulse-proof-factory'};
 /** Cherry-pick private commits from..tip onto the fetched PR head as one commit and push it as a fast-forward. */
@@ -56,11 +56,10 @@ export class Completions {
   constructor(private signal:AbortSignal) {}
   start(lane:Lane,op:()=>Promise<Action>) {
     check(!this.jobs.has(lane),'Duplicate '+lane+' job');
-    const job=Promise.resolve().then(op).catch(error=>({event:failed(lane,String(error).slice(-1600))})).then(result=>{
-      this.jobs.delete(lane);if(this.signal.aborted)return;
-      this.items.push(result);this.wake?.();
-    });this.jobs.set(lane,job);
+    const job=Promise.resolve().then(op).catch(error=>({event:failed(lane,String(error).slice(-1600))})).then(result=>{this.jobs.delete(lane);this.post(result);});
+    this.jobs.set(lane,job);
   }
+  post(a:Action){if(this.signal.aborted)return;this.items.push(a);this.wake?.();}
   async take() {
     this.signal.throwIfAborted();
     if(!this.items.length) {
@@ -73,18 +72,20 @@ export class Completions {
   async join() {await Promise.all(this.jobs.values());}
 }
 
-type Host={start():void; settled(role:'TargetGenerator'|'ProofAuthor',value:unknown):void; take():Promise<Action>; acknowledge(event:Event):void; publish(event:Event):Promise<string>};
+type Host={start():void; settled(role:'TargetGenerator'|'ProofAuthor',value:unknown):void; take():Promise<Action>; acknowledge(event:Event):void; publish(event:Event):Promise<string>; running(lane:Lane):string};
 export const Factory:syntax.DeterministicNode<Host>=({context,edges,policy})=>new graph.nodes.Deterministic<TSchema,unknown>(async function*(){
   let input=yield [],sequence=0,previous:Event|undefined;
-  const get=(id:string)=>{const a=input.messages.get(graph.EdgeId.create(id))??[];check(a.length<=1,'Duplicate '+id);return a[0];};
+  const all=(id:string)=>input.messages.get(graph.EdgeId.create(id))??[];
+  const get=(id:string)=>{const a=all(id);check(a.length<=1,'Duplicate '+id);return a[0];};
   const send=(id:string,payload:unknown)=>graph.Message.create(edges.get(id)!,payload);
   while(true){
-    const boot=get('boot'),credit=get('next-target'),proposal=get('target-proposed'),author=get('author-settled');
+    const boot=all('boot'),credit=all('next-target'),proposal=get('target-proposed'),author=get('author-settled');
     if(proposal!==undefined)context.settled('TargetGenerator',proposal);
     if(author!==undefined)context.settled('ProofAuthor',author);
-    if(boot!==undefined || credit!==undefined){
-      if(boot!==undefined){check(!previous && sequence===0 && credit===undefined && boot===0,'Repeated bootstrap');context.start();}
-      else { check(previous && typeof credit==='object' && credit!==null && (credit as {sequence?:unknown}).sequence===sequence,'Out-of-order factory credit'); context.acknowledge(previous); }
+    if(boot.length || credit.length){
+      // Boot and every credit carry one status card per lane; they stay Running while this activation waits.
+      if(boot.length){check(!previous && sequence===0 && !credit.length && boot.length===2,'Repeated bootstrap');context.start();}
+      else { check(previous && credit.length===2 && credit.every(c=>typeof c==='object' && c!==null && (c as {sequence?:unknown}).sequence===sequence),'Out-of-order factory credit'); context.acknowledge(previous); }
       const a=await context.take(); previous=a.event;
       const batch=[send('measured-outcome',{...a.event,sequence:++sequence})];
       if(a.assignment) batch.push(send(a.assignment.role==='ProofAuthor'?'proof-task':'measured-targets',a.assignment.task));
@@ -99,7 +100,9 @@ export const Record:syntax.DeterministicNode<Host>=({context,edges,policy})=>new
     // All proofs passed: push the verified change to the PR before Factory looks for more regressions.
     const pushed=e.lane==='checker' && e.status==='verified' ? await context.publish(e) : undefined;
     console.log(JSON.stringify({sequence,lane:e.lane,status:e.status,summary:e.text.split('\n')[0],...pushed?{pushed}:{}}));
-    input=yield [graph.Message.create(edges.get('round-verdict')!,e),graph.Message.create(edges.get('next-target')!,{...nextCard(pushed?`${e.next}\n${pushed}`:e.next),sequence,lane:e.lane})];
+    const other:Lane=e.lane==='checker'?'certificates':'checker';
+    const credit=(lane:Lane,text:string)=>graph.Message.create(edges.get('next-target')!,{...laneCard(lane,text),sequence,lane});
+    input=yield [graph.Message.create(edges.get('round-verdict')!,e),credit(e.lane,pushed?`${e.next}\n${pushed}`:e.next),credit(other,context.running(other))];
   }
 },policy);
 
@@ -107,9 +110,12 @@ function factoryHost(rt:CampaignRuntime,fail:(code:number)=>void){
   const q=new Completions(rt.signal);
   const delay=(ms:number)=>ms?sleep(ms,undefined,{signal:rt.signal}):Promise.resolve();
   let certOrdinal=0,ordinal=0,iteration=0,round:ProofRound|undefined,target:Target|undefined,base:Awaited<ReturnType<typeof startBaseline>>|undefined;
+  // What each lane is doing now: its last acknowledged `next`, or the boot job.
+  const now:Record<Lane,string>={certificates:`Building the Z3 solver from ${rt.parent.P.slice(0,12)}`,checker:`Round ${iteration+1}: checker baseline build at ${rt.parent.P.slice(0,12)}`};
+  let assigned:Card|undefined;
   let expected:'TargetGenerator'|'ProofAuthor'|undefined,advances=false;
   const pauseAfter=(status:string)=>status==='error'||status==='exhausted'&&!advances||advances&&ordinal%rotation.length===0&&status!=='verified';
-  const nextCohort=(n:number)=>`Next: Z3 proof terms for cohort ${rotation[n%rotation.length]} #${n}.`;
+  const nextCohort=(n:number)=>`Z3 proof terms for cohort ${rotation[n%rotation.length]} #${n}`;
   // Private commits after `published` are not yet on the PR branch. A failed push is retried with the next verified round.
   let published=rt.parent.P;
   async function publish(e:Event):Promise<string>{
@@ -144,21 +150,22 @@ function factoryHost(rt:CampaignRuntime,fail:(code:number)=>void){
       if(r && typeof r==='object' && 'beforeVerdict' in r)extra.push(`Before: ${r.beforeVerdict}; after: ${r.afterVerdict ?? 'missing'}; selected family after: ${r.afterFamily ?? 'n/a'}`);
     }
     return {event:event('checker',outcome,verdictCard(summary?.kind??'checker',iteration,outcome,reason,head,extra),
-      `Next: round ${iteration+1} — rebuild the checker baseline at ${head.slice(0,12)}${pauseAfter(outcome)?' after a 60 s pause':''}.`,
+      `Round ${iteration+1}: checker baseline build at ${head.slice(0,12)}${pauseAfter(outcome)?' after a 60 s pause':''}`,
       {iteration,ordinal:n,targetId:id,reason,head})};
   }
   function hand(role:'TargetGenerator'|'ProofAuthor',task:ProofTask):Action{
     check(!expected && round,'Grant already in use');expected=role;
     const summary=round!.summary();
     const card=summary.kind==='repair'?repairCard(summary,task.history):role==='TargetGenerator'?targetsCard(summary):selectedCard(summary,task.history);
-    return {event:event('checker','assigned',card,`Next: wait for ${role}; the host then verifies its answer.`,
+    assigned=card;
+    return {event:event('checker','assigned',card,`Round ${iteration}: waiting for ${role}\n${card.text}`,
       {iteration,ordinal:advances?ordinal:null,role,assignedTaskId:task.taskId,summary}),assignment:{role,task}};
   }
   function begin(ms=0){q.start('checker',async()=>{
     await delay(ms);iteration=next(rt.paths);advances=false;
     const b=await startBaseline(rt),head=rt.parent.P,green=b.before.buildOk;base=b;
     return {event:event('checker','baseline',baselineCard(iteration,head,b.before,b.failure),
-      green?`Next: measure checker gaps on discovery cohort ${rotation[ordinal%rotation.length]} #${ordinal}.`:'Next: assign the failing lemma to ProofAuthor.',
+      green?`Round ${iteration}: measuring checker gaps on discovery cohort ${rotation[ordinal%rotation.length]} #${ordinal}`:`Round ${iteration}: assigning the failing lemma to ProofAuthor`,
       {iteration,head,buildOk:green,tested:b.before.tested,pending:b.before.pending,failure:b.failure??null})};
   });}
   function proceed(){
@@ -171,17 +178,19 @@ function factoryHost(rt:CampaignRuntime,fail:(code:number)=>void){
     });
   }
   return {
-    start(){solver();begin();},take:()=>q.take(),publish,
+    start(){solver();begin();},take:()=>q.take(),publish,running:(lane:Lane)=>now[lane],
     grant:()=>expected==='ProofAuthor'?round?.grant():undefined,
-    settled(role:'TargetGenerator'|'ProofAuthor',value:unknown){check(expected===role && round,'Stale agent settlement');expected=undefined;
+    settled(role:'TargetGenerator'|'ProofAuthor',value:unknown){check(expected===role && round && assigned,'Stale agent settlement');expected=undefined;
+      if(role==='ProofAuthor'){const c=startedCard(iteration,assigned!);q.post({event:event('checker','started',c,c.text,{iteration})});}
       q.start('checker',async()=>{
         if(role==='TargetGenerator'){check(target,'No measured target');const task=await target.propose(value);return task?hand('ProofAuthor',task):finish('deferred',target.reason);}
         const v=await round!.assess(value);return v.task?hand('ProofAuthor',v.task):finish(v.outcome==='verified'?'verified':v.outcome==='deferred'?'deferred':'exhausted',v.reason);
       });
     },
     acknowledge(e:Event){
+      now[e.lane]=e.next;
       if(e.lane==='certificates'){if(e.status==='error' && !rt.solver)solver(backoff);else certificate(e.status==='error'?backoff:0);return;}
-      if(e.status==='assigned')return;
+      if(e.status==='assigned'||e.status==='started')return;
       if(e.status==='baseline'){proceed();return;}
       if(e.status==='suspended'){q.start('checker',async()=>{await delay(restartAfter);fail(75);throw Error('Restarting the factory');});return;}
       if(e.status==='error'){
@@ -198,7 +207,7 @@ function factoryHost(rt:CampaignRuntime,fail:(code:number)=>void){
           round?.close();round=target=undefined;
           console.error('Checker lane suspended after an ambiguous transition; certificate production continues:',reason);
           q.start('checker',async()=>({event:event('checker','suspended',verdictCard('checker',iteration,'suspended',reason,rt.parent.P,[]),
-            'Next: fresh restart in 15 minutes; all factory state is discarded.',{iteration,reason})}));
+            'Suspended: fresh restart in 15 minutes; all factory state is discarded',{iteration,reason})}));
           return;
         }
         advances=has(join('discovery','round.json'));
@@ -232,7 +241,7 @@ export async function main(){
     rt.trace=e=>{for(const t of x.graph.tracers)t.process?.(x.graph,id('Factory'),e);};
     // The sink exposes a pull API; the tracer has already seen these messages. Do not retain the entire run twice.
     const ack=host.acknowledge.bind(host);host.acknowledge=e=>{x.graph.sink.drain(m=>check(m.id==='round-verdict','Unexpected streaming output'));ack(e);};
-    x.graph.source.enqueue({messages:new Map([[graph.EdgeId.create('start'),[0]]]),values:new Map()});
+    x.graph.source.enqueue({messages:new Map([[graph.EdgeId.create('start'),(['certificates','checker'] as const).map(l=>laneCard(l,host.running(l)))]]),values:new Map()});
     console.log(`Continuous private proof factory: http://0.0.0.0:3000/ state=${p.state} parent=${parent.P}`);
     await x.run({signal:ac.signal});check(ac.signal.aborted,'Unexpected continuous graph quiescence');
   }catch(error){if(!ac.signal.aborted)throw error;}

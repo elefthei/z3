@@ -26,9 +26,9 @@ graph:
     Record:
       kind: code
       trigger: measured-outcome
-      description: Stream each measured result to the Monitor; push a verified checker round to PR #11947, then credit Factory once.
+      description: Stream each measured result to the Monitor; push a verified checker round to PR #11947, then credit Factory with one status card per lane.
   edges:
-    - {from: $source, to: Factory, id: boot, kind: message, schema: {type: integer, const: 0}}
+    - {from: $source, to: Factory, id: boot, kind: message, schema: {type: object, required: [kind, taskId, text, spec, deps, history], properties: {kind: {type: string}, taskId: {type: string}, text: {type: string}, spec: {type: string}, deps: {type: array}, history: {type: array}}}}
     - {from: Factory, to: Record, id: measured-outcome, kind: message, schema: &event {type: object, required: [sequence, lane, status, next, kind, taskId, text, spec, deps, history], properties: {sequence: {type: integer, minimum: 1}, lane: {enum: [certificates, checker]}, status: {type: string}, next: {type: string}, kind: {type: string}, taskId: {type: string}, text: {type: string}, spec: {type: string}, deps: {type: array}, history: {type: array}}}}
     - {from: Record, to: Factory, id: next-target, kind: message, schema: {type: object, required: [sequence, lane, kind, taskId, text, spec, deps, history], properties: {sequence: {type: integer, minimum: 1}, lane: {enum: [certificates, checker]}, kind: {type: string}, taskId: {type: string}, text: {type: string}, spec: {type: string}, deps: {type: array}, history: {type: array}}}}
     - {from: Record, to: $sink, id: round-verdict, kind: message, schema: *event}
