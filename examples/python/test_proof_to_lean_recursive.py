@@ -159,8 +159,11 @@ STILL_REJECTED = {
     # FORMERLY_REJECTED (parametric_list).
     # Field updates moved to test_proof_to_lean_update_field.py's
     # FORMERLY_REJECTED (recursive_update).
-    # Arrays of a recursive datatype.
-    _LIST + "(declare-const a (Array Int IntList))\n(assert (= (select a 0) nil))": "unsupported sort",
+    # Arrays of a recursive datatype moved to
+    # test_proof_to_lean_array_datatype.py's FORMERLY_REJECTED; a recursive
+    # datatype with an array field stays rejected.
+    "(declare-datatypes ((T 0)) (((leaf) (node (kids (Array Int T))))))\n(declare-const t T)\n"
+    "(assert (= t (node ((as const (Array Int T)) t))))": "unsupported sort",
 }
 
 
@@ -259,7 +262,7 @@ class TestRecursiveDatatypeExport(unittest.TestCase):
                 _, found = proof_certificate.parse_assertions(source, z3.Context(), integer=True)
                 self.assertIn(found, ("qf_uf", "qf_uflia", "qf_uflra", "qf_uflira"))
 
-    def test_arrays_of_recursive_datatypes_stay_rejected(self):
+    def test_array_fields_of_recursive_datatypes_stay_rejected(self):
         for source, message in STILL_REJECTED.items():
             with self.subTest(source=source):
                 with self.assertRaisesRegex(proof_certificate.ProofExportError, message):
