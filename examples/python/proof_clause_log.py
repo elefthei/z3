@@ -955,6 +955,15 @@ def _complement(literal):
     return literal.arg(0) if z3.is_not(literal) else z3.Not(literal)
 
 
+def _reversed_equality(literal):
+    """The literal with its equality written the other way round ((= b a) for (= a b)), or None if it has none."""
+    atom = literal.arg(0) if z3.is_not(literal) else literal
+    if not z3.is_eq(atom) or atom.num_args() != 2:
+        return None
+    reversed_atom = atom.arg(1) == atom.arg(0)
+    return z3.Not(reversed_atom) if z3.is_not(literal) else reversed_atom
+
+
 def _distinct_gate(literals):
     """Whether a clause is a gate clause of a distinct over terms, valid on its own.
 
@@ -2277,12 +2286,21 @@ class _Replay:
             # A literal the lemma rests on twice (an equality, as its two
             # bounds) is listed twice, and one may be written another way
             # than in the logged clause ((= x 1) for (= 1 x)): the logged
-            # literal is kept, for the unit propagation.
-            complements = {}
+            # literal is kept, for the unit propagation. So is a unit clause's
+            # equality that the hint writes the other way round: a literal
+            # false at the base level, which the logged clause leaves out
+            # (all of them, when it is empty), is found false by the unit
+            # propagation only as the unit clause writes it.
+            complements, logged_ids = {}, {logged.get_id() for logged in literals}
             for _, literal in pairs:
                 complement = _complement(literal)
                 complement = next((logged for logged in literals if _same_constraint(logged, complement)),
                                   complement)
+                if complement.get_id() not in logged_ids and self.literal_key(complement)[0] not in self.units:
+                    reversed_complement = _reversed_equality(complement)
+                    if (reversed_complement is not None
+                            and self.literal_key(reversed_complement)[0] in self.units):
+                        complement = reversed_complement
                 complements[complement.get_id()] = complement
             candidates.append(list(complements.values()))
         for lemma_literals in candidates:

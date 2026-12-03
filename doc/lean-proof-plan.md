@@ -5386,6 +5386,23 @@ Lean there as before, and `square_against_its_root` is rejected by the
 exporter (`arith assumed nlsat`); of 24 probe inputs 11 fail at the base
 and verify, none that verified fails. No sweep of the legacy path was run.
 
+### Nonlinear lemmas whose hint reverses a unit's equality (2026-12-03)
+
+SBV's rationals, a record `(SBV.Rational num den)` compared by cross
+multiplication (z3test `regressions/smt2/10220.smt2`), failed at export
+with "nla-unsupported". Z3 logged the last nonlinear lemma as an empty
+clause, so every literal of the hint is false at the base level, and the
+hint wrote some equalities the other way round from the unit clauses that
+make them false ((= (* -1 d1) (numerator r)) against the unit (= (numerator
+r) (* -1 d1))). The polynomial refutation was found, but the replay keys an
+equality by its orientation, so the unit propagation from the lemma to the
+empty clause failed. `_Replay._nonlinear_lemma` now takes a complement that
+is neither a logged literal nor over a unit's atom as the unit writes it
+when only its reversed equality is a unit's; the lemma is the same
+constraint, still re-derived as an `nla` th-lemma and proved by Lean.
+Tests: `test_proof_to_lean_nla_records.py` (10220 and six SBV instances
+verified in Lean, and a flat Int control).
+
 ### Lemmas of the nonlinear solver by polynomial refutations (2026-11-13)
 
 A refutation that used a lemma of Z3's nonlinear solver was rejected by
