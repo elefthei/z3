@@ -732,36 +732,29 @@ def datatype_fields(sort):
 def datatype_closure(sort):
     """The datatype sorts a datatype's values are built from: itself and those of its fields, transitively.
 
-    Returns them by name, or raises ProofExportError for a recursive datatype
-    (one that reaches itself through the fields, mutual recursion included)
-    or a field of a sort no fragment supports. The Lean encoding states that
-    every value of a datatype is one constructor applied to its fields, and
-    that accessors read the fields back; a recursive datatype also needs
-    acyclicity ((= x (cons 1 x)) is unsat), which it does not state.
+    Returns them by name, or raises ProofExportError for a field of a sort no
+    fragment supports. A datatype may be recursive, mutual recursion
+    included: the Lean encoding states that every value of a datatype is one
+    constructor applied to its fields, that accessors read the fields back,
+    and that a constructor's value is deeper than its arguments of recursive
+    fields (acyclicity, proof_to_lean._datatype_fields).
     """
-    found, path = {}, []
-
-    def visit(current):
-        name = current.name()
-        if name in path:
-            raise ProofExportError("recursive datatypes are not supported: %s" % sort)
-        if name in found:
-            return
-        path.append(name)
+    found, pending = {}, [sort]
+    while pending:
+        current = pending.pop()
+        if current.name() in found:
+            continue
+        found[current.name()] = current
         for accessors in datatype_fields(current):
             for accessor in accessors:
                 field = accessor.range()
                 if field.kind() == z3.Z3_DATATYPE_SORT:
-                    visit(field)
+                    pending.append(field)
                 elif not (is_uninterpreted_sort(field) or field.kind() in (z3.Z3_BOOL_SORT, z3.Z3_INT_SORT,
                                                                            z3.Z3_REAL_SORT)):
                     raise ProofExportError("unsupported sort: %s (field %s of datatype %s; fields of datatypes are "
                                            "Int, Real, Bool, uninterpreted sorts, and datatypes)"
                                            % (field, accessor.name(), current))
-        path.pop()
-        found[name] = current
-
-    visit(sort)
     return found
 
 
@@ -1083,10 +1076,13 @@ def classify_fragment(assertions):
     The fragments are "propositional", "qf_lra", "qf_lia", "qf_lira", "qf_uf",
     "qf_uflra", "qf_uflia", and "qf_uflira". A datatype counts as an
     uninterpreted sort (with its constructors and accessors as functions), so
-    an input with one is in a UF fragment; the sorts of the terms decide the
-    arithmetic, Int and Real fields included once an accessor reads them.
-    Recursive and parametric datatypes, and fields of other sorts, are
-    rejected (datatype_closure), and so are field updates.
+    an input with one is in a UF fragment. The sorts of the terms decide the
+    arithmetic, and so do the Int and Real fields of the input's datatypes
+    (and of their fields' datatypes): the datatype solver reads them even
+    where the input does not ((leaf (val Int)) of a tree compared only as a
+    tree), and the Lean encoding states them. Datatypes may be recursive;
+    parametric datatypes, fields of other sorts (datatype_closure), and
+    field updates are rejected.
     """
     pending, seen, real, integer, sorts, symbols = list(assertions), set(), False, False, set(), {}
     datatypes = {}  # the datatype sorts of the input and of their fields, by name
@@ -1225,6 +1221,8 @@ def classify_fragment(assertions):
             _require_unique_symbol(constructor, symbols)
             for accessor in accessors:
                 _require_unique_symbol(accessor, symbols)
+                integer = integer or accessor.range().kind() == z3.Z3_INT_SORT
+                real = real or accessor.range().kind() == z3.Z3_REAL_SORT
     if pseudo_boolean and (integer or real or sorts or functions or arrays):
         raise ProofExportError("pseudo-Boolean constraints are supported in propositional input only")
     if integer:

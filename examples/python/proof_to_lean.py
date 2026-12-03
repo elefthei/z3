@@ -2066,6 +2066,14 @@ def _validate_graph(source, certificate):
     # term of that sort occurs (the exporter classifies it so).
     numeric_sorts.update(component for sort in sorts for component in _array_components(sort) or ()
                          if component in _ARITH_SORTS)
+    # So do the Int and Real fields of the input's datatypes (the exporter
+    # classifies it so: the datatype solver reads them even where no term
+    # of the input does). The label then names more arithmetic than the
+    # certificate's terms show; it is taken only if the input itself, parsed
+    # here, is in that fragment (as _bind_input checks again).
+    label_sorts = _UF_FRAGMENT_SORTS.get(certificate["fragment"], frozenset())
+    if sorts and numeric_sorts < label_sorts and _input_fragment(source, certificate) == certificate["fragment"]:
+        numeric_sorts.update(label_sorts)
     if len(numeric_sorts) > 1 and certificate["fragment"] not in ("qf_lira", "qf_uflira"):
         raise ReconstructionError("%s certificates cannot mix Int and Real arithmetic" % certificate["fragment"])
     arithmetic = bool(numeric_sorts)
@@ -2114,6 +2122,26 @@ def _validate_graph(source, certificate):
             or reported != dict(counts)):
         raise ReconstructionError("native rule counts do not match the proof graph")
     return graph
+
+
+# The arithmetic sorts of each UF fragment with arithmetic.
+_UF_FRAGMENT_SORTS = {"qf_uflia": frozenset({"Int"}), "qf_uflra": frozenset({"Real"}),
+                      "qf_uflira": frozenset({"Int", "Real"})}
+
+
+def _input_fragment(source, certificate):
+    """The fragment of the certificate's query of an input that declares a datatype, None for any other.
+
+    Only a datatype's fields make the input's fragment name arithmetic that
+    no term of the certificate has (_validate_graph); other inputs are not
+    parsed twice.
+    """
+    if "declare-datatype" not in source:
+        return None
+    try:
+        return parse_assertions(source, z3.Context(proof=False), integer=True, query=certificate["query"])[1]
+    except ProofExportError:
+        return None  # _bind_input reports it
 
 
 # Symbol tables of a certificate, by (range sort class, has arguments): Boolean
@@ -2548,10 +2576,23 @@ def _datatype_fields(graph):
     read a value of the field's sort, as any accessor does on any other
     argument. So every accessor into a datatype reads a value of its
     constructors (enum_fcases_j), and the fields hold of the model's own
-    values. A recursive datatype needs acyclicity besides ((= x (cons 1 x))
-    is unsat), which nothing states: the exporter rejects it.
+    values (by induction on the extra values, which are finite terms, where
+    a field's sort is the datatype itself or one recursive with it).
+
+    A recursive datatype is acyclic besides ((= x (cons 1 x)) is unsat):
+    dt_depth maps _m.U to Nat, and dt_acyclic_a_i states that the value the
+    constructor a builds is deeper than its argument i, for every field i
+    whose sort is recursive with a's (_recursive_field), from any arguments.
+    In the model above, the depth of a datatype's value is the height of
+    the finite term it is, that of an extra value c(u1, ..., un) one more
+    than the largest of its arguments', and that of any other value 0. The
+    depth is stated of what a constructor builds only, never of what an
+    accessor reads: SMT-LIB leaves the tail of nil unspecified, so (= x (tl
+    x)) and (= (tl x) (cons a x)) are satisfiable (x = nil).
     """
-    fields = []
+    fields = [("dt_depth", "U -> Nat")] if any(
+        _recursive_field(graph, sort, field) for sort in graph.datatypes
+        for row in graph.datatype_fields[sort] for _, field in row) else []
     for sort in sorted(graph.datatypes):
         rows = graph.datatype_fields[sort]
         indices = [graph.constructor_index(constructor, sort) for constructor in graph.datatypes[sort]]
@@ -2578,7 +2619,24 @@ def _datatype_fields(graph):
                          if sort_name in graph.datatypes else "")
                 fields.append(("dt_select_%d_%d" % (indices[position], field), "forall %s, %s(%s [%s] = _x%d)" % (
                     binders, guard, graph.datatype_heads[accessor], built, field)))
+                if _recursive_field(graph, sort, sort_name):
+                    fields.append(("dt_acyclic_%d_%d" % (indices[position], field),
+                                   "forall %s, dt_depth _x%d < dt_depth %s" % (binders, field, built)))
     return tuple(fields)
+
+
+def _recursive_field(graph, sort, field):
+    """Whether a field of a datatype sort has a sort recursive with it: a datatype whose fields reach sort back."""
+    pending, seen = [field], set()
+    while pending:
+        current = pending.pop()
+        if current == sort:
+            return True
+        if current in seen or current not in graph.datatypes:
+            continue
+        seen.add(current)
+        pending.extend(name for row in graph.datatype_fields[current] for _, name in row)
+    return False
 
 
 # The Lean type of a datatype's field by its sort (_m.U for the others), and
@@ -2659,6 +2717,8 @@ def _enumeration_helpers(graph, reachable, atom_indices, variable_indices, folde
                            and (other > position or not rows[other]))
             helpers.extend("  have _ds%d_%d := _m.dt_select_%d_%d" % ((indices[position], field) * 2)
                            for field in range(len(row)))
+            helpers.extend("  have _da%d_%d := _m.dt_acyclic_%d_%d" % ((indices[position], field) * 2)
+                           for field, (_, name) in enumerate(row) if _recursive_field(graph, sort, name))
 
     def child(sub):
         return "(%s)" % _inline(graph, sub, atom_indices, variable_indices)
@@ -11771,8 +11831,10 @@ def reconstruct(source, certificate):
                                          for accessor, field_sort in row), graph.datatype_heads[name])
                                  for position, (name, row) in enumerate(zip(graph.datatypes[sort],
                                                                             graph.datatype_fields[sort]))),
-                             ", enum_distinct" if sum(1 for row in graph.datatype_fields[sort] if not row) > 1
-                             else ""))
+                             (", enum_distinct" if sum(1 for row in graph.datatype_fields[sort] if not row) > 1
+                              else "") + (", dt_acyclic_* over dt_depth" if any(
+                                  _recursive_field(graph, sort, field) for row in graph.datatype_fields[sort]
+                                  for _, field in row) else "")))
             continue
         lines.append("-- Enumeration %s is part of _m.U with constructors %s, _m.ctors %d to %d (enum_distinct, "
                      "enum_cases_*, enum_fcases_*%s)." % (

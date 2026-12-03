@@ -6069,6 +6069,38 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### Recursive datatypes through the clause log (2026-12-03)
+
+Recursive datatypes (lists, trees, mutually recursive datatypes) were
+rejected by the frontend ("recursive datatypes are not supported"), although
+Z3 refutes them at once: its occurs check is a `datatype` lemma over the
+cycle's equalities, `(or (not (= x (cons 1 y))) (not (= y (cons 2 x))))`.
+`datatype_closure` now accepts them (parametric datatypes and field updates
+stay rejected). What the encoding lacked is acyclicity: the
+`Interpretation` gains `dt_depth : U -> Nat` and, per constructor and field
+whose sort is recursive with the constructor's (`_recursive_field`, mutual
+recursion included), `dt_acyclic_a_i`: the value the constructor builds is
+deeper than that argument, from any arguments. It holds in the model of
+`_datatype_fields` with the height of a datatype's value (a finite term) as
+its depth, one more than the largest argument's for an extra value, and 0
+for any other value. Nothing is stated of what an accessor reads in
+general: SMT-LIB leaves the tail of `nil` unspecified, so `(= x (tl x))`
+and `(= (tl x) (cons a x))` are satisfiable, and hand-built certificates
+of them (and of `(= x (cons a y))`) are rejected by Lean
+(`TestRecursiveDatatypeSoundness`), while one of the same shape with the
+true occurs check `(not (= x (cons a x)))` verifies. grind proves the
+occurs checks from the `dt_acyclic` fields (each documented input checks in
+under a second; the false lemmas of the soundness tests take Lean up to a
+minute to give up on). The fragment of an input with datatypes now also
+counts the Int and Real fields of its datatypes (a tree with Int leaves
+compared only as trees is `qf_uflia`): the datatype solver reads them where
+the input does not, which made such certificates fail with "qf_uf
+certificates cannot contain arithmetic". The reconstructor takes the label's
+arithmetic over the certificate's terms' only when the input, parsed again,
+is in that fragment. Tests: `test_proof_to_lean_recursive.py` (twelve
+documented inputs and three formerly rejected ones verified in Lean; the
+fragments; the legacy core's rejection; the soundness certificates).
+
 ### Datatypes with fields through the clause log (2026-12-02)
 
 Records and tagged unions were rejected by the frontend ("only enumeration
@@ -6107,20 +6139,16 @@ from those fields. The rewriter's `constructor_is_injective` (the input's
 ties it by a rewrite and a cnf lemma, which Lean proves from `dt_select`.
 The reconstructor checks each constructor's name, sort, and domain and each
 accessor's name, datatype, and field sort against the input, and admits one
-declaration per constructor and accessor name (2026-12-03): a first version
-turned only the last of several declarations of `mk` into the Lean function
-and printed nodes of the others as the constant `_m.ctors k`, so a
-hand-made certificate of a satisfiable input checked in Lean (review of
-iteration 1). A second declaration is now a `ReconstructionError`, and the
-renderers refuse a constructor node with arguments or an accessor node that
-was not made a function, so a stale kind fails loudly. Tests:
+declaration per constructor and accessor name; the renderers refuse a
+constructor node with arguments or an accessor node that was not made a
+function. Tests:
 `test_proof_to_lean_datatype.py` (thirteen documented inputs and the two
 record cases formerly rejected by `test_proof_to_lean_enum.py`, all verified
 in Lean through the clause log; fragments; rejections; tampered
 constructors and accessors; duplicated constructor and accessor
 declarations, swapped declaration kinds, and a changed accessor range in
-`TestDatatypeTampering`). Not covered: recursive datatypes (acyclicity),
-field updates, arrays of records, and a bound on a `distinct` over more
+`TestDatatypeTampering`). Not covered: recursive datatypes (acyclicity;
+done 2026-12-03, see above), field updates, arrays of records, and a bound on a `distinct` over more
 records than a finite record sort has values (the enumeration pigeonhole
 bound does not apply to them).
 
