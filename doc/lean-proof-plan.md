@@ -6109,6 +6109,27 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### Arrays of datatypes with fields (2026-12-03)
+
+Arrays whose element sort is a datatype with fields (records, tagged
+unions, recursive datatypes, instances of parametric ones) were rejected
+("unsupported sort: Array(Int, Pair)"), although Z3 refutes such inputs at
+once with `array`, `datatype`, `euf`, and `farkas` hints. They now take the
+path of arrays of enumerations (`is_datatype_array_sort`): an element
+datatype is checked by `datatype_closure`, an instance is named by its sort
+expression in the array's name, `(Array Int (Option Int))`, and the
+restrictions stay those of enumerations (no datatype index sort, no
+nesting in another array, no maps, defaults over constant arrays only).
+`enum_acases_i` and `enum_afcases_j` already stated each read's cases in
+the eta form datatypes with fields took (2026-12-02); the model's arrays
+are extended outside their index sort by a value of the element datatype,
+so the fields hold. The read cases of a store whose stored value is a
+constructor with fields are proved by rewriting with `dt_select`
+(`_construction_cases`), and each value's cases use its own sort. The
+replay renders array sorts with instance components by their expression,
+so `(Array Int (Option Int))` and `(Array Int (Option Real))` stay apart.
+Tests: `test_proof_to_lean_array_datatype.py`.
+
 ### Datatype field updates through the clause log (2026-12-03)
 
 `((_ update-field a) x v)` was rejected by the frontend ("datatype field

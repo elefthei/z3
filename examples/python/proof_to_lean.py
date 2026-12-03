@@ -1039,7 +1039,11 @@ def _array_components(name):
     if depth != 0 or len(components) != 2:
         return None
     for component in components:
-        if not (_ARRAY_COMPONENT_NAME.fullmatch(component) or _array_components(component)):
+        # A sort name, an array sort's, or an instance of a parametric
+        # datatype's ((Array Int (Option Int)): bound against the input's
+        # sorts by _bind_input).
+        if not (_ARRAY_COMPONENT_NAME.fullmatch(component) or _array_components(component)
+                or _instance_sort_name(component)):
             return None
     return tuple(components)
 
@@ -1682,8 +1686,9 @@ def _parameters(kind, name, parameters):
 
 def _instance_sort_name(name):
     """Whether a sort name is that of an instance of a parametric datatype: a balanced (Name argument ...), no array."""
-    if not (name.startswith("(") and name.endswith(")")) or name.startswith("(Array "):
-        return False
+    if (not (name.startswith("(") and name.endswith(")")) or name.startswith("(Array ")
+            or re.fullmatch(r"\([^\s()|]+ \S.*\)", name) is None):
+        return False  # (Name argument ...), at least one argument, single spaces after the name
     depth = 0
     for position, character in enumerate(name):
         depth += {"(": 1, ")": -1}.get(character, 0)
@@ -2599,12 +2604,14 @@ def _enumeration_fields(graph, tables, variable_indices):
     argument list) that its value is one of the constructors of that sort
     (a constructor with fields applied to the value's fields,
     _enumeration_cases), and for every array constant and function into
-    arrays of an enumeration (enum_acases_i, enum_afcases_j) that each of
-    its reads is. A model of the input is still an instance (see
+    arrays of a datatype (enum_acases_i, enum_afcases_j) that each of its
+    reads is. A model of the input is still an instance (see
     _UF_FIELDS): the datatype's values join the disjoint union _m.U as the
     constructors' own values, a function is valued outside its domain by a
-    value of its range, and an array outside its index sort by a constructor
-    of its elements. The statement is about the input's symbols only, so it
+    value of its range, and an array outside its index sort by a value of
+    its element datatype (each read of a model's array of a datatype, an
+    enumeration or one with fields, is that datatype's value, built by one
+    of its constructors). The statement is about the input's symbols only, so it
     is as strong as the input's datatype declarations and no stronger. The
     constructors with fields and the accessors have fields of their own
     (_datatype_fields).
@@ -2952,6 +2959,11 @@ def _read_cases(graph, node, child, variable_indices):
 def _read_cases_subgoals(graph, goal):
     """The goals whose proofs the proof of goal is built from (_read_cases)."""
     kind, arguments = graph.kind(goal[1]), graph.arguments(goal[1])
+    if goal[0] == "value" and kind == z3.Z3_OP_UNINTERPRETED and _is_field_constructor(
+            graph, graph.nodes[goal[1]].declaration):
+        # A constructor with fields: the cases of its datatype fields, which
+        # dt_select's guard needs (_construction_cases).
+        return [("value", argument) for argument in arguments if graph.decl(argument).range in graph.datatypes]
     if goal[0] == "value":
         if kind == z3.Z3_OP_ITE:
             return [("value", branch) for branch in arguments[1:]]
@@ -2969,22 +2981,48 @@ def _read_cases_subgoals(graph, goal):
     return []
 
 
+def _construction_cases(graph, node, parts, child):
+    """A proof that a constructor application with fields, c xs, is one of its datatype's cases: c xs = c (a1 (c xs)) ...
+
+    The disjunct of c, proved by rewriting each accessor of c applied to c
+    xs to its argument by dt_select, whose guard for a field of a datatype
+    sort is that argument's cases, parts in order (_read_cases_subgoals).
+    """
+    sort, name = graph.decl(node).range, graph.decl(node).name
+    position = graph.datatypes[sort].index(name)
+    index = graph.constructor_index(name, sort)
+    arguments = graph.arguments(node)
+    rendered = " ".join(child(argument) for argument in arguments)
+    guards = iter(parts)
+    rewrites = ", ".join("_m.dt_select_%d_%d %s%s" % (
+        index, field, rendered, " %s" % next(guards) if field_sort in graph.datatypes else "")
+        for field, (_, field_sort) in enumerate(graph.datatype_fields[sort][position]))
+    last = position == len(graph.datatypes[sort]) - 1
+    proof = "(by rw [%s])" % rewrites
+    return "(%s%s%s)" % ("Or.inr (" * position, proof if last else "Or.inl %s" % proof, ")" * position)
+
+
 def _read_cases_proof(graph, goal, parts, sort, child, variable_indices):
     """The proof of goal from the proofs parts of its subgoals, or None (_read_cases)."""
     node = goal[1]
     kind, arguments = graph.kind(node), graph.arguments(node)
+    if goal[0] == "value":
+        # A value's own sort: that of the read, or of a constructor's field.
+        sort = graph.decl(node).range
     cases = "(fun _x : _m.U => %s)" % _enumeration_cases(graph, sort, "_x")
     if goal[0] == "value":
         if kind == z3.Z3_OP_DT_CONSTRUCTOR:
             if arguments:
-                # Arrays hold enumerations only; a constructor with fields is
-                # a function of the interpretation, never an element of ctors.
+                # A constructor with fields is a function of the
+                # interpretation (_datatype_symbols), never an element of ctors.
                 raise ReconstructionError("constructor with fields not encoded as a function: %s"
                                           % graph.decl(node).name)
             position = graph.datatypes[sort].index(graph.decl(node).name)
             last = position == len(graph.datatypes[sort]) - 1
             return "(%s%s%s)" % ("Or.inr (" * position, "rfl" if last else "Or.inl rfl", ")" * position)
         if kind == z3.Z3_OP_UNINTERPRETED:
+            if _is_field_constructor(graph, graph.nodes[node].declaration):
+                return _construction_cases(graph, node, parts, child)
             index = variable_indices[graph.nodes[node].declaration]
             if arguments:
                 return "(_m.enum_fcases_%d %s)" % (index, _application_arguments(graph, arguments, child, child))

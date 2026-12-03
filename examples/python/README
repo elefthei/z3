@@ -215,10 +215,9 @@ sorts. A field update ((_ update-field a) x v) is the value a's
 constructor builds from x's fields with a's replaced by v when x is built
 by that constructor, and x otherwise: in Lean, that ite over the
 constructor's eta equation, so no field of the interpretation is added. A
-field of another sort, an array of such a
-datatype or of an instance, an array indexed by an enumeration, an array of an enumeration nested in
-another array (as its
-rows or indices), maps of arrays of an enumeration and the default value of
+field of another sort (an array among them), an array indexed by a datatype, an
+array of a datatype nested in another array (as its
+rows or indices), maps of arrays of a datatype and the default value of
 an array constant or application of one, and a distinct with more arguments than its
 enumeration has constructors (with proofs Z3 refutes it by an exponential
 pigeonhole search) over more than five constructors or with more than
@@ -1407,8 +1406,8 @@ besides: dt_depth maps _m.U to Nat, and dt_acyclic_a_i states that the
 value the constructor a builds is deeper than its argument i of a sort
 recursive with a's, from any arguments (the height of the finite term in
 the model); nothing is stated of what an accessor reads in general, as the
-tail of nil is unspecified. An array of an enumeration,
-(Array I Color), has a field per array constant (enum_acases_i, over
+tail of nil is unspecified. An array of a datatype,
+(Array I Color) or (Array Int Pair), has a field per array constant (enum_acases_i, over
 every index of the Lean index type) and per function into such arrays
 (enum_afcases_j, over every argument list and index): each of its reads is
 a constructor. A model is still an instance, its arrays extended by a

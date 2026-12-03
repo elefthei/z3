@@ -825,9 +825,9 @@ def is_array_sort(sort):
     sort (Prop -> E; an index is a formula, and two indices are equal as
     propositions). Either may itself be such an array sort, at any depth
     (nested arrays: a read of (Array I (Array J E)) is an array, a function
-    I -> (J -> E) in Lean). The element sort may be an enumeration (_m.U
-    in Lean, whose interpretation states that every read is one of its
-    constructors, see is_enumeration_array_sort). Arrays of several indices
+    I -> (J -> E) in Lean). The element sort may be a datatype (_m.U
+    in Lean, whose interpretation states that every read is built by one
+    of its constructors, see is_datatype_array_sort). Arrays of several indices
     are not supported (see array_sort_name); default values need an
     infinite index sort (Int or Real), and constant arrays an index sort
     that is not an array.
@@ -835,28 +835,33 @@ def is_array_sort(sort):
     def component(candidate):
         return (_is_array_component(candidate) or candidate.kind() == z3.Z3_BOOL_SORT
                 or (candidate.kind() == z3.Z3_ARRAY_SORT and is_array_sort(candidate)
-                    and not is_enumeration_array_sort(candidate)))
+                    and not is_datatype_array_sort(candidate)))
 
     return (sort.kind() == z3.Z3_ARRAY_SORT and z3.Z3_get_array_arity(sort.ctx.ref(), sort.ast) == 1
-            and component(sort.domain()) and (component(sort.range()) or is_enumeration_sort(sort.range())))
+            and component(sort.domain())
+            and (component(sort.range()) or sort.range().kind() == z3.Z3_DATATYPE_SORT))
 
 
-def is_enumeration_array_sort(sort):
-    """Whether sort is an array sort whose element sort is an enumeration, (Array I Color).
+def is_datatype_array_sort(sort):
+    """Whether sort is an array sort whose element sort is a datatype, (Array I Color) or (Array Int Pair).
 
-    Lean's interpretation states, for every array constant and function into
-    such a sort, that each of its reads is one of the enumeration's
-    constructors (proof_to_lean's enumeration fields); a read of a store or
-    an ite of such arrays is one by the cases of the arrays and values below
-    it. So an enumeration is the element sort of an array only: not its index
-    sort (whose finitely many values extensionality would have to range
-    over), and such an array is not itself the index or element of another
-    array (whose rows and witnesses no field covers). Maps over them are
-    rejected too, and so is the default value of one unless the array is
-    built from constant arrays by store and ite (_require_default); a read
-    or the default value of a constant array is its value.
+    The datatype is an enumeration or one whose constructors take fields
+    (records, recursive datatypes, instances of parametric ones; checked by
+    datatype_closure as the array is classified). Lean's interpretation
+    states, for every array constant and function into such a sort, that
+    each of its reads is built by one of the datatype's constructors
+    (proof_to_lean's enumeration fields, an eta equation for a constructor
+    with fields); a read of a store or an ite of such arrays is one by the
+    cases of the arrays and values below it. So a datatype is the element
+    sort of an array only: not its index sort (whose values extensionality
+    would have to range over), and such an array is not itself the index or
+    element of another array (whose rows and witnesses no field covers).
+    Maps over them are rejected too, and so is the default value of one
+    unless the array is built from constant arrays by store and ite
+    (_require_default); a read or the default value of a constant array is
+    its value.
     """
-    return sort.kind() == z3.Z3_ARRAY_SORT and is_enumeration_sort(sort.range())
+    return sort.kind() == z3.Z3_ARRAY_SORT and sort.range().kind() == z3.Z3_DATATYPE_SORT
 
 
 def array_leaf_sorts(sort):
@@ -930,8 +935,9 @@ def map_parameters(expr):
             arity, decl.name()))
     if any(element.kind() == z3.Z3_ARRAY_SORT for element in elements):
         raise ProofExportError("maps over arrays of arrays are not supported: %s" % expr.sexpr())
-    if any(is_enumeration_sort(element) for element in elements):
-        raise ProofExportError("maps over arrays of an enumeration are not supported: %s" % expr.sexpr())
+    if any(element.kind() == z3.Z3_DATATYPE_SORT for element in elements):
+        raise ProofExportError("maps over arrays of an enumeration or another datatype are not supported: %s"
+                               % expr.sexpr())
     if expr.sort().domain().kind() == z3.Z3_ARRAY_SORT:
         # A model's arrays over array indices embed in Lean as functions
         # fixed off the embedded indices, which a pointwise function does not
@@ -964,7 +970,7 @@ def _require_default(expr):
     """
     if expr.arg(0).sort().domain().kind() not in (z3.Z3_INT_SORT, z3.Z3_REAL_SORT):
         raise ProofExportError("default values are supported over Int and Real indices only: %s" % expr.arg(0).sort())
-    if is_enumeration_array_sort(expr.arg(0).sort()):
+    if is_datatype_array_sort(expr.arg(0).sort()):
         # Lean proves the default value of an array of an enumeration a
         # constructor only through constant arrays (the value of one, the
         # default of a store is that of the array below, both branches of an
@@ -989,14 +995,15 @@ def _require_default(expr):
 def array_sort_name(sort, sorts=None):
     """The certificate's name of a supported array sort, (Array I E); reject any other array sort.
 
-    With sorts (a set), the uninterpreted index and element sorts (and an
-    enumeration element sort) are checked and recorded as sorts of the
-    input. An index or element sort that is an array is named the same way,
-    (Array Int (Array Int Int)).
+    With sorts (a set), the uninterpreted index and element sorts (and a
+    datatype element sort) are checked and recorded as sorts of the input.
+    An index or element sort that is an array is named the same way,
+    (Array Int (Array Int Int)), and an instance of a parametric datatype by
+    its sort expression, (Array Int (Option Int)) (carrier_sort_name).
     """
     if not is_array_sort(sort):
         raise ProofExportError("unsupported sort: %s (only arrays over uninterpreted sorts, Int, Real, "
-                               "Bool, and such arrays, and arrays of an enumeration)" % sort)
+                               "Bool, and such arrays, and arrays of a datatype)" % sort)
     names = []
     for component in (sort.domain(), sort.range()):
         name = component.name()
@@ -1006,13 +1013,11 @@ def array_sort_name(sort, sorts=None):
         if not is_carrier_sort(component):
             names.append(name)  # Int, Real, or Bool.
             continue
-        if is_datatype_instance(component):
-            raise ProofExportError("unsupported sort: %s (arrays over an instance of a parametric datatype)" % sort)
         if name in _RESERVED_SORTS or re.search(r"[\s()|]", name):
             raise ProofExportError("unsupported array index or element sort name: %s" % name)
         if sorts is not None:
             _require_uninterpreted_sort(component, sorts)
-        names.append(name)
+        names.append(carrier_sort_name(component))
     return "(Array %s %s)" % tuple(names)
 
 
@@ -1249,8 +1254,8 @@ def classify_fragment(assertions):
             for component in array_leaf_sorts(expr.sort()):
                 real = real or component.kind() == z3.Z3_REAL_SORT
                 integer = integer or component.kind() == z3.Z3_INT_SORT
-                if is_enumeration_sort(component):
-                    datatypes[carrier_sort_name(component)] = component
+                if component.kind() == z3.Z3_DATATYPE_SORT:
+                    datatypes.update(datatype_closure(component))
             if decl.kind() == z3.Z3_OP_CONST_ARRAY:
                 # ((as const (Array I E)) v), the constant function in Lean.
                 # Over Int and Real indices the array solver relates it to

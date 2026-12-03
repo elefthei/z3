@@ -394,8 +394,16 @@ def _instance_text(sexpr):
 
 
 def _sort_rendering(sort):
-    """The rendering of a sort of the input that _sort_text gives a logged one: z3py's, an instance's expression."""
-    return sort.sexpr() if is_datatype_instance(sort) else str(sort)
+    """The rendering of a sort of the input that _sort_text gives a logged one: z3py's, an instance's expression.
+
+    An array's components are rendered the same way: (Array Int (Option Int))
+    and (Array Int (Option Real)), which z3py writes alike, stay apart.
+    """
+    if is_datatype_instance(sort):
+        return sort.sexpr()
+    if sort.kind() == z3.Z3_ARRAY_SORT and z3.Z3_get_array_arity(sort.ctx.ref(), sort.ast) == 1:
+        return "Array(%s, %s)" % (_sort_rendering(sort.domain()), _sort_rendering(sort.range()))
+    return str(sort)
 
 
 class _Terms:
@@ -419,7 +427,7 @@ class _Terms:
         # functions as well.
         self.overloads = {}
         self.carriers = {}  # the input's uninterpreted sorts and datatypes, by their rendering (_sort_rendering)
-        self.array_sorts = {}  # the input's array sorts, by z3py's rendering
+        self.array_sorts = {}  # the input's array sorts, by their rendering (_sort_rendering)
         # Whether the log takes a default value over an index sort other than
         # Int and Real, which Lean's _default does not cover (_Replay.run).
         self.uncertified_defaults = False
@@ -442,7 +450,7 @@ class _Terms:
             if is_carrier_sort(expr.sort()):
                 self._add_carrier(expr.sort())
             elif is_array_sort(expr.sort()):
-                self.array_sorts[str(expr.sort())] = expr.sort()
+                self.array_sorts[_sort_rendering(expr.sort())] = expr.sort()
                 # The log declares an array's uninterpreted index and element
                 # sorts (and an enumeration of its elements) even when no
                 # term of them occurs (QF_AX), through nested arrays.
@@ -522,6 +530,8 @@ class _Terms:
         if (isinstance(sexpr, list) and len(sexpr) >= 2 and isinstance(sexpr[0], str)
                 and _symbol(sexpr[0]) in self.datatype_names):
             return _instance_text(sexpr)
+        if isinstance(sexpr, list) and len(sexpr) == 3 and sexpr[0] == "Array":
+            return "Array(%s, %s)" % (self.sort_text(sexpr[1]), self.sort_text(sexpr[2]))
         return _sort_text(sexpr)
 
     def _log_sort(self, sexpr):
@@ -613,7 +623,7 @@ class _Terms:
                 and isinstance(head[2], list) and len(head[2]) == 3 and head[2][0] == "Array"):
             # A constant array ((as const (Array I E)) v), z3py's K, of an
             # array sort of the input (the exporter rejects array indices).
-            sort = self.array_sorts.get(_sort_text(head[2]))
+            sort = self.array_sorts.get(self.sort_text(head[2]))
             element = head[2][2]  # a sort name, or an array sort of nested arrays
             value = self.build(sexpr[1], {"Int": True, "Real": False}.get(element) if isinstance(element, str)
                                else None)
@@ -689,7 +699,7 @@ class _Terms:
                 result = self._apply(head[1], len(arguments), arguments)
             except z3.Z3Exception:
                 raise ProofExportError("ill-sorted application of %s in the clause log" % head[1]) from None
-            sort = self.array_sorts.get(_sort_text(head[2]))
+            sort = self.array_sorts.get(self.sort_text(head[2]))
             if sort is None or not sort.eq(result.sort()):
                 raise ProofExportError("set operator of another sort in the clause log: %s" % head[1])
             return result
