@@ -33,7 +33,7 @@ sys.path.insert(0, str(_EXAMPLES))
 import proof_certificate
 import lean_test_support
 import proof_to_lean
-from test_proof_to_lean_datatype import _check_in_lean
+from test_proof_to_lean_datatype import _check_in_lean, _declaration, _metadata, _node
 from test_proof_to_lean_lia import _hints, _z3_available
 
 _PAIR = "(declare-datatypes ((Pair 2)) ((par (A B) ((mk (fst A) (snd B))))))\n"
@@ -206,6 +206,105 @@ def _assert_never_published(test, source, certificate):
         test.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
         test.assertNotIn("Traceback", run.stderr)
         test.assertFalse(lean.exists())
+
+
+# A satisfiable input (z3: o1 = (some false), o2 = (some true), o3 = none)
+# in which a datatype of the input is named like the certificate's name of
+# an instance: a two-valued enumeration quoted as |(Option Bool)|, reached
+# only as a field of W. The
+# dropped round 7 (iter-007 review) named an instance by its sort
+# expression and merged the two sorts: the enumeration's cases applied to
+# o1, o2, o3, and a certificate whose one datatype lemma is the pigeonhole
+# (or (= o1 o2) (= o1 o3) (= o2 o3)) checked in Lean and was published.
+_CLASH = """(declare-datatypes ((Option 1)) ((par (T) ((none) (some (val T))))))
+(declare-const x W)
+(declare-const o1 (Option Bool))
+(declare-const o2 (Option Bool))
+(declare-const o3 (Option Bool))
+(assert (= x x))
+(assert (not (= o1 o2)))
+(assert (not (= o1 o3)))
+(assert (not (= o2 o3)))
+(check-sat)
+"""
+
+
+def _instance_name():
+    """The certificate's name of (Option Bool): the range of o's declaration in a genuine certificate, or
+    the sort expression where the exporter rejects instances (the base)."""
+    source = _OPTION + "(declare-const o (Option Bool))\n(assert (= o (as none (Option Bool))))\n" \
+                       "(assert ((_ is some) o))\n(check-sat)\n"
+    try:
+        certificate = proof_certificate.export_clause_log_certificate(source)
+    except proof_certificate.ProofExportError:
+        return "(Option Bool)"
+    return next(d["range"] for d in certificate["declarations"] if d["name"] == "o" and not d["domain"])
+
+
+def clash_source(name):
+    """_CLASH with a two-valued enumeration of the certificate name name declared before it, a field of the
+    record W and never a term of the input."""
+    quoted = "|%s|" % name
+    return ("(declare-datatypes ((%s 0)) (((a) (b))))\n" % quoted
+            + "(declare-datatypes ((W 0)) (((w (f %s)))))\n" % quoted + _CLASH)
+
+
+def clash_certificate(source, name):
+    """A certificate of a clash_source refuting it by the pigeonhole datatype lemma over o1, o2, o3."""
+    D, N, U = _declaration, _node, z3.Z3_OP_UNINTERPRETED
+    declarations = [D(U, "x", [], "W"), D(U, "o1", [], name), D(U, "o2", [], name), D(U, "o3", [], name),
+                    D(z3.Z3_OP_EQ, "=", ["W", "W"], "Bool"), D(z3.Z3_OP_EQ, "=", [name, name], "Bool"),
+                    D(z3.Z3_OP_NOT, "not", ["Bool"], "Bool"), D(z3.Z3_OP_OR, "or", ["Bool", "Bool"], "Bool"),
+                    D(z3.Z3_OP_PR_ASSERTED, "asserted", ["Bool"], "Proof"),
+                    D(z3.Z3_OP_PR_TH_LEMMA, "th-lemma", ["Bool"], "Proof", ["datatype"]),
+                    D(z3.Z3_OP_PR_UNIT_RESOLUTION, "unit-resolution", ["Proof"] * 4 + ["Bool"], "Proof"),
+                    D(z3.Z3_OP_FALSE, "false", [], "Bool")]
+    nodes = [N(0), N(1), N(2), N(3), N(4, [0, 0]),
+             N(5, [1, 2]), N(5, [1, 3]), N(5, [2, 3]),  # 5, 6, 7: the three equalities
+             N(6, [5]), N(6, [6]), N(6, [7]),  # 8, 9, 10: the assertions
+             N(7, [5, 6, 7]), N(9, [11]),  # 11 the pigeonhole clause, 12 its lemma
+             N(8, [8]), N(8, [9]), N(8, [10]), N(11),
+             N(10, [12, 13, 14, 15, 16])]
+    return dict(_metadata(), fragment="qf_uf", declarations=declarations, nodes=nodes, assertions=[4, 8, 9, 10],
+                proof=17, source_smt2=source, rule_counts={"asserted": 3, "th-lemma": 1, "unit-resolution": 1})
+
+
+
+
+class TestParametricSortNames(unittest.TestCase):
+    """The certificate's name of a sort belongs to that sort alone (iter-007 review: an instance and a quoted
+    datatype of the same name were merged, and Lean refuted a satisfiable input)."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not _z3_available():
+            raise unittest.SkipTest("the z3 executable is required for the clause log")
+        cls.name = _instance_name()
+
+    def _assert_satisfiable(self, source):
+        solver = z3.Solver()
+        solver.from_string(source)
+        self.assertEqual(solver.check(), z3.sat)
+
+    def test_a_quoted_enumeration_cannot_pose_as_an_instance(self):
+        source = clash_source(self.name)
+        self._assert_satisfiable(source)
+        _assert_never_published(self, source, clash_certificate(source, self.name))
+
+    def test_an_instance_renamed_throughout_is_never_published(self):
+        # Every (Option Int) of two_option_instances' certificate written as
+        # its (Option Real): the terms stay well sorted among themselves.
+        source = PARAMETRIC_INPUTS["two_option_instances"]
+        certificate = proof_certificate.export_clause_log_certificate(source)
+        names = {d["name"]: d["range"] for d in certificate["declarations"] if not d["domain"]}
+        integer, real = names["o"], names["r"]
+        self.assertNotEqual(integer, real)
+        tampered = copy.deepcopy(certificate)
+        for declaration in tampered["declarations"]:
+            declaration["domain"] = [real if sort == integer else sort for sort in declaration["domain"]]
+            if declaration["range"] == integer:
+                declaration["range"] = real
+        _assert_never_published(self, source, tampered)
 
 
 class TestParametricLeanIntegration(unittest.TestCase):
