@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual as same } from 'node:util';
 import { agent, graph, JuncoGraph, schedules, syntax, tools } from 'junco';
@@ -15,8 +15,8 @@ import { recoveryTools } from './recovery-tools.ts';
 import { startBaseline, openRepairRound } from './continuous-repair.ts';
 import { openTargetRound } from './continuous-target.ts';
 import { buildSolver, produceCertificates } from './continuous-certificates.ts';
-import { prCandidateFailure } from './evaluation.ts';
-import { baselineCard, errorCard, nextCard, proofsCard, repairCard, selectedCard, solverCard, targetsCard, verdictCard, type Card } from './factory-cards.ts';
+import { must, prCandidateFailure } from './evaluation.ts';
+import { baselineCard, errorCard, nextCard, one, proofsCard, repairCard, selectedCard, solverCard, targetsCard, verdictCard, type Card } from './factory-cards.ts';
 import type { CampaignRuntime, ProofRound } from './continuous-types.ts';
 import type { ProofTask } from './target.ts';
 
@@ -28,6 +28,25 @@ type Target=Awaited<ReturnType<typeof openTargetRound>>;
 const backoff=60_000, restartAfter=15*60_000;
 const event=(lane:Lane,status:string,card:Card,next:string,details:Record<string,unknown>={}):Event=>({...card,lane,status,next,details});
 const failed=(lane:Lane,reason:string)=>event(lane,'error',errorCard(lane,reason),'Next: retry in 60 s.',{reason});
+// Verified private proofs are pushed to the head branch of this PR; nothing else is published.
+const PR={number:11947,remote:'https://github.com/elefthei/z3.git',branch:'pr/continuous-pulse-proof-factory'};
+/** Cherry-pick private commits from..tip onto the fetched PR head as one commit and push it as a fast-forward. */
+export async function pushToPr(o:{repo:string;dir:string;from:string;tip:string;message:string;signal:AbortSignal;remote?:string;branch?:string}) {
+  const remote=o.remote??PR.remote,branch=o.branch??PR.branch;
+  const g=async(...args:string[])=>(await must(['/usr/bin/git','-c','core.hooksPath=/dev/null','-c','credential.helper=','-c','credential.https://github.com.helper=!/usr/bin/gh auth git-credential',
+    '-c','user.name=Z3 Pulse proof factory','-c','user.email=proof@localhost',...args],{cwd:o.dir,signal:o.signal})).trim();
+  if(!existsSync(o.dir)){mkdirSync(o.dir,{mode:0o700});await g('init','-q');}
+  // The private repository stays remote-free: this clone reads it by path and holds the only credentials.
+  await g('fetch','-q','--no-tags',o.repo,'HEAD');check(await g('rev-parse','FETCH_HEAD')===o.tip,'Private repository moved during publication');
+  await g('fetch','-q','--no-tags',remote,`refs/heads/${branch}`);const head=await g('rev-parse','FETCH_HEAD');
+  await g('checkout','-q','--force','--detach',head);await g('clean','-qfdx');
+  const files=(await g('diff','--name-only',o.from,o.tip)).split('\n').filter(Boolean);
+  try{await g('cherry-pick','--no-commit',`${o.from}..${o.tip}`);}
+  catch(error){await g('cherry-pick','--abort').catch(()=>g('reset','-q','--hard',head));throw error;}
+  await g('commit','-q','-m',o.message);const commit=await g('rev-parse','HEAD');
+  await g('push','-q',remote,`HEAD:refs/heads/${branch}`);
+  return {commit,files};
+}
 
 // One outstanding completion per lane. A slow compiler cannot hold the solver lane at a scheduler barrier.
 export class Completions {
@@ -54,7 +73,7 @@ export class Completions {
   async join() {await Promise.all(this.jobs.values());}
 }
 
-type Host={start():void; settled(role:'TargetGenerator'|'ProofAuthor',value:unknown):void; take():Promise<Action>; acknowledge(event:Event):void};
+type Host={start():void; settled(role:'TargetGenerator'|'ProofAuthor',value:unknown):void; take():Promise<Action>; acknowledge(event:Event):void; publish(event:Event):Promise<string>};
 export const Factory:syntax.DeterministicNode<Host>=({context,edges,policy})=>new graph.nodes.Deterministic<TSchema,unknown>(async function*(){
   let input=yield [],sequence=0,previous:Event|undefined;
   const get=(id:string)=>{const a=input.messages.get(graph.EdgeId.create(id))??[];check(a.length<=1,'Duplicate '+id);return a[0];};
@@ -73,12 +92,14 @@ export const Factory:syntax.DeterministicNode<Host>=({context,edges,policy})=>ne
     }else{check(proposal!==undefined||author!==undefined,'Empty factory delivery');input=yield [];}
   }
 },policy);
-export const Record:syntax.DeterministicNode<Host>=({edges,policy})=>new graph.nodes.Deterministic<TSchema,unknown>(async function*(){
+export const Record:syntax.DeterministicNode<Host>=({context,edges,policy})=>new graph.nodes.Deterministic<TSchema,unknown>(async function*(){
   let input=yield [],sequence=0;
   while(true){const rows=input.messages.get(graph.EdgeId.create('measured-outcome'));check(rows?.length===1,'Expected one outcome');
     const e=rows[0] as Event & {sequence:number};check(e.sequence===++sequence,'Out-of-order outcome');
-    console.log(JSON.stringify({sequence,lane:e.lane,status:e.status,summary:e.text.split('\n')[0]}));
-    input=yield [graph.Message.create(edges.get('round-verdict')!,e),graph.Message.create(edges.get('next-target')!,{...nextCard(e.next),sequence,lane:e.lane})];
+    // All proofs passed: push the verified change to the PR before Factory looks for more regressions.
+    const pushed=e.lane==='checker' && e.status==='verified' ? await context.publish(e) : undefined;
+    console.log(JSON.stringify({sequence,lane:e.lane,status:e.status,summary:e.text.split('\n')[0],...pushed?{pushed}:{}}));
+    input=yield [graph.Message.create(edges.get('round-verdict')!,e),graph.Message.create(edges.get('next-target')!,{...nextCard(pushed?`${e.next}\n${pushed}`:e.next),sequence,lane:e.lane})];
   }
 },policy);
 
@@ -89,6 +110,16 @@ function factoryHost(rt:CampaignRuntime,fail:(code:number)=>void){
   let expected:'TargetGenerator'|'ProofAuthor'|undefined,advances=false;
   const pauseAfter=(status:string)=>status==='error'||status==='exhausted'&&!advances||advances&&ordinal%rotation.length===0&&status!=='verified';
   const nextCohort=(n:number)=>`Next: Z3 proof terms for cohort ${rotation[n%rotation.length]} #${n}.`;
+  // Private commits after `published` are not yet on the PR branch. A failed push is retried with the next verified round.
+  let published=rt.parent.P;
+  async function publish(e:Event):Promise<string>{
+    const tip=rt.parent.P;if(tip===published)return `PR #${PR.number}: no new verified commit to push.`;
+    try{
+      const r=await pushToPr({repo:rt.paths.repo,dir:join(rt.paths.state,'publish'),from:published,tip,signal:rt.signal,
+        message:`Verified Pulse proof: ${one(e.text.split('\n')[0]!,60)}\n\n${e.text}`});
+      published=tip;return `Pushed ${r.commit.slice(0,12)} to PR #${PR.number} (${r.files.join(', ')}).`;
+    }catch(error){return `PR #${PR.number} push failed: ${one(String(error),400)}`;}
+  }
   function solver(ms=0){q.start('certificates',async()=>{
     await delay(ms);if(ms)rmSync(join(rt.paths.state,'solver'),{recursive:true,force:true});
     const s=await buildSolver(rt);rt.solver=s.exe;
@@ -140,7 +171,7 @@ function factoryHost(rt:CampaignRuntime,fail:(code:number)=>void){
     });
   }
   return {
-    start(){solver();begin();},take:()=>q.take(),
+    start(){solver();begin();},take:()=>q.take(),publish,
     grant:()=>expected==='ProofAuthor'?round?.grant():undefined,
     settled(role:'TargetGenerator'|'ProofAuthor',value:unknown){check(expected===role && round,'Stale agent settlement');expected=undefined;
       q.start('checker',async()=>{

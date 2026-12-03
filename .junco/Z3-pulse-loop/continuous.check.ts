@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { graph, JuncoGraph, schedules, syntax } from 'junco';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { contentText, fauxAssistantMessage, fauxProvider, InMemoryCredentialStore } from '@earendil-works/pi-ai';
-import { Completions, Factory, Record, type Event } from './continuous.ts';
+import { Completions, Factory, pushToPr, Record, type Event } from './continuous.ts';
 import { card } from './factory-cards.ts';
 import source from './continuous.yml' with {type:'text'};
 
@@ -20,7 +21,7 @@ const task=graph.nodes.Task.create({kind:'prompt',text:'Diagnose the fixture obl
 const stub=(lane:Event['lane'],status:string,line:string):Event=>({...card(lane==='checker'?'checker':'proofs',[line],'Fixture card.'),lane,status,next:`Next: fixture after ${line}.`,details:{}});
 const assigned=()=>({event:stub('checker','assigned','assigned'),assignment:{role:'TargetGenerator' as const,task}});
 const cert=()=>q.start('certificates',async()=>({event:stub('certificates','measured',`cohort #${measured++}`)}));
-const host:Parameters<typeof Factory>[0]['context']={start(){boots++;q.start('checker',async()=>assigned());cert();},take:()=>q.take(),acknowledge(e){acknowledged++;if(e.lane==='certificates')cert();if(acknowledged>=110 && authored===2)ac.abort();},settled(role,value){
+const host:Parameters<typeof Factory>[0]['context']={start(){boots++;q.start('checker',async()=>assigned());cert();},take:()=>q.take(),publish:async()=>assert.fail('Only a verified checker round publishes'),acknowledge(e){acknowledged++;if(e.lane==='certificates')cert();if(acknowledged>=110 && authored===2)ac.abort();},settled(role,value){
   assert.equal(syntax.finalText(value,role),'settled');
   if(role==='TargetGenerator')proposed++;else authored++;
   if(authored<2)q.start('checker',async()=>({event:stub('checker','assigned','author'),assignment:{role:'ProofAuthor',task:{...task,text:authored?'Rejected: counterexample B; revise your previous attempt.':task.text}}}));
@@ -37,3 +38,23 @@ try {x.graph.source.enqueue({messages:new Map([[graph.EdgeId.create('start'),[0]
   credits.forEach((c,i)=>{assert.equal(c.sequence,i+1);assert.equal(c.kind,'next');assert.match(c.text,/^Next: /);});
 }finally{ac.abort();await x.graph.close();rmSync(dir,{recursive:true});}
 console.log(`Continuous graph: one bootstrap, ${measured} solver credits, ${credits.length} readable next-target cards, rejected author revisited on same task, manual abort`);
+
+// A verified private range lands on the PR branch as one fast-forward commit; a conflict pushes nothing.
+const pr=mkdtempSync(join(tmpdir(),'pulse-pr-push-'));
+try {
+  const git=(cwd:string,...a:string[])=>execFileSync('/usr/bin/git',['-c','user.name=t','-c','user.email=t@t',...a],{cwd,encoding:'utf8'}).trim();
+  const remote=join(pr,'remote.git'),priv=join(pr,'private'),pub=join(pr,'pub');
+  git(pr,'init','-q','-b','main',priv);writeFileSync(join(priv,'A.fst'),'a\n');git(priv,'add','.');git(priv,'commit','-qm','base');const base=git(priv,'rev-parse','HEAD');
+  git(pr,'clone','-q','--bare',priv,remote);git(remote,'branch','-m','main','pr');
+  git(pr,'clone','-q','-b','pr',remote,pub);writeFileSync(join(pub,'README.md'),'workflow\n');git(pub,'add','.');git(pub,'commit','-qm','workflow');git(pub,'push','-q','origin','pr');
+  writeFileSync(join(priv,'A.fst'),'a proved\n');git(priv,'commit','-qam','p1');writeFileSync(join(priv,'B.fst'),'b\n');git(priv,'add','.');git(priv,'commit','-qm','p2');
+  const tip=git(priv,'rev-parse','HEAD'),before=git(remote,'rev-parse','pr'),signal=new AbortController().signal,dir=join(pr,'publish');
+  const r=await pushToPr({repo:priv,dir,from:base,tip,message:'Verified Pulse proof: fixture',signal,remote,branch:'pr'});
+  assert.deepEqual(r.files,['A.fst','B.fst']);assert.equal(git(remote,'rev-parse','pr'),r.commit);assert.equal(git(remote,'rev-parse','pr^'),before);
+  assert.equal(git(remote,'show','pr:A.fst'),'a proved');assert.equal(git(remote,'show','pr:README.md'),'workflow');
+  git(pub,'pull','-q','--ff-only');writeFileSync(join(pub,'A.fst'),'other\n');git(pub,'commit','-qam','conflict');git(pub,'push','-q','origin','pr');
+  writeFileSync(join(priv,'A.fst'),'a proved twice\n');git(priv,'commit','-qam','p3');const tip2=git(priv,'rev-parse','HEAD'),head=git(remote,'rev-parse','pr');
+  await assert.rejects(pushToPr({repo:priv,dir,from:tip,tip:tip2,message:'x',signal,remote,branch:'pr'}));
+  assert.equal(git(remote,'rev-parse','pr'),head);assert.equal(git(dir,'status','--porcelain'),'');
+}finally{rmSync(pr,{recursive:true});}
+console.log('PR push: one fast-forward commit per verified range; a conflict pushes nothing');
