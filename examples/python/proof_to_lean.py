@@ -9092,15 +9092,144 @@ class _PropositionalProver:
         return hypothesis, lines
 
     def refutation(self, structure, facts=()):
-        """Tactic lines proving the goal Not structure under the named facts (hypotheses in scope), or None."""
+        """Tactic lines proving the goal Not structure under the named facts (hypotheses in scope), or None.
+
+        In classical mode the gates whose values the facts determine, the
+        cases of a Boolean ite included, are evaluated first (_evaluated),
+        and the search starts from those values.
+        """
         hypothesis = self.name()
         self.stated = frozenset()
         self.names.update(name for _, name in facts)
+        evaluation, derived = self._evaluated(facts) if self.classical else ([], [])
         lines = self._prove(dict(), ("false",), self.constants + [(fact, True, name) for fact, name in facts]
-                            + [(structure, True, hypothesis)])
+                            + derived + [(structure, True, hypothesis)])
         if lines is None:
             return None
-        return self._bindings() + ["refine (fun (%s : %s) => ?_)" % (hypothesis, self._render(structure))] + lines
+        lines = ["refine (fun (%s : %s) => ?_)" % (hypothesis, self._render(structure))] + lines
+        if evaluation:
+            used = {name for line in lines for name in _PROVER_NAME.findall(line)}
+            lines, _ = _needed_lines(evaluation, (lines, used))
+        return self._bindings() + lines
+
+    def _evaluated(self, facts):
+        """The `have` steps evaluating the gates the facts determine, children first, and their values as facts.
+
+        Propagation in the search settles a gate from its operands' values,
+        but a Boolean ite (c and a) or (not c and b) whose branches a and b
+        both hold is true whatever c is, which the search finds only by
+        splitting on c, inside a branch: over a chain of ites sharing the
+        level below twice per level (SMT-LIB QF_AUFLIA dlx-regfile, its
+        lets), every level was split again under every split above it, and
+        a clause over 8 levels took 6.6 MB of tactics. Here every gate is
+        evaluated once from the facts (theory clauses of one leaf, the leaf
+        bridges), Kleene-style and with that ite case split on c by
+        Classical.em, each value a `have` over its operands' names; the
+        values are then facts of the search, which uses them as any other.
+        Returns the lines (the caller keeps those the proof uses) and the
+        (structure, truth, name) facts.
+        """
+        values = {}  # structure -> (truth, proof): a name or a constant's proof
+        for structure, name in facts:
+            if structure[0] == "not":
+                values.setdefault(structure[1], (False, name))
+            values.setdefault(structure, (True, name))
+        given = set(values)
+        for structure, truth, proof in self.constants:
+            values.setdefault(structure, (truth, proof))
+        lines, derived = [], []
+        for structure in self.order:
+            if structure in values or structure in self.tails:
+                continue
+            found = self._evaluation(structure, values)
+            if found is None:
+                continue
+            truth, proof = found
+            if not _PROVER_NAME.fullmatch(proof):
+                name = self.name()
+                statement = self._render(structure)
+                lines.append("have %s : %s := %s" % (name, statement if truth else "(Not %s)" % statement, proof))
+                proof = name
+            values[structure] = (truth, proof)
+            derived.append((structure, truth, proof))
+        return lines, [fact for fact in derived if fact[0] not in given]
+
+    def _evaluation(self, structure, values):
+        """The value of a gate from its operands' values (_evaluated) as (truth, proof), or None when open."""
+        kind = structure[0]
+        if kind not in ("not", "and", "or", "implies", "iff"):
+            return None
+        children = _structure_children(structure)
+        known = [values.get(child) for child in children]
+        if kind == "not":
+            if known[0] is None:
+                return None
+            truth, proof = known[0]
+            return (False, "(fun _h => _h %s)" % proof) if truth else (True, proof)
+        if kind == "and":
+            for position, value in enumerate(known):
+                if value is not None and not value[0]:
+                    path = ".2" * position + (".1" if position < len(children) - 1 else "")
+                    return False, "(fun _h => %s (_h%s))" % (value[1], path)
+            if all(known):
+                proof = known[-1][1]
+                for value in reversed(known[:-1]):
+                    proof = "(And.intro %s %s)" % (value[1], proof)
+                return True, proof
+            return None
+        if kind == "or":
+            for position, value in enumerate(known):
+                if value is not None and value[0]:
+                    last = position == len(children) - 1
+                    return True, "Or.inr (" * position + (value[1] if last else "Or.inl %s" % value[1]) \
+                        + ")" * position
+            if all(known):
+                return False, "(fun _h => %s)" % _eliminate_or("_h", [value[1] for value in known])
+            branches = self._ite_branches(structure)
+            if branches is None:
+                return None
+            condition, then_value, else_value = branches[0], values.get(branches[1]), values.get(branches[2])
+            if then_value is None or else_value is None or then_value[0] != else_value[0]:
+                return None
+            if then_value[0]:
+                return True, ("((Classical.em %s).elim (fun _h => Or.inl (And.intro _h %s)) "
+                              "(fun _h => Or.inr (And.intro _h %s)))" % (self._render(condition), then_value[1],
+                                                                         else_value[1]))
+            return False, "(fun _h => Or.elim _h (fun _x => %s (_x.2)) (fun _x => %s (_x.2)))" % (
+                then_value[1], else_value[1])
+        if None in known:
+            first, second = known
+            if kind == "implies" and first is not None and not first[0]:
+                return True, "(fun _h => (%s _h).elim)" % first[1]
+            if kind == "implies" and second is not None and second[0]:
+                return True, "(fun _ => %s)" % second[1]
+            return None
+        (first, first_proof), (second, second_proof) = known
+        if kind == "implies":
+            if not first:
+                return True, "(fun _h => (%s _h).elim)" % first_proof
+            if second:
+                return True, "(fun _ => %s)" % second_proof
+            return False, "(fun _h => %s (_h %s))" % (second_proof, first_proof)
+        if first and second:
+            return True, "(Iff.intro (fun _ => %s) (fun _ => %s))" % (second_proof, first_proof)
+        if not first and not second:
+            return True, "(Iff.intro (fun _h => (%s _h).elim) (fun _h => (%s _h).elim))" % (first_proof,
+                                                                                            second_proof)
+        if first:
+            return False, "(fun _h => %s (_h.mp %s))" % (second_proof, first_proof)
+        return False, "(fun _h => %s (_h.mpr %s))" % (first_proof, second_proof)
+
+    @staticmethod
+    def _ite_branches(structure):
+        """(c, a, b) of a Boolean ite's structure (or (and c a) (and (not c) b)), as _boolean_structure reads it, or None."""
+        children = _structure_children(structure)
+        if len(children) != 2 or any(child[0] != "and" or len(_structure_children(child)) != 2 for child in children):
+            return None
+        (condition, then_branch), (negated, else_branch) = (_structure_children(child) for child in children)
+        if negated[0] != "not" or negated[1] is not condition:
+            return None
+        return condition, then_branch, else_branch
 
     def _negatable(self, structure):
         """Whether a double negation of structure can be cancelled: any structure classically, else an atom."""
@@ -9602,7 +9731,8 @@ def _cnf_lemma(graph, node, atom_indices, variable_indices):
     # The theory clauses come after the leaf bridges.
     bridged = len(bridges) - len(clauses or ())
     attempt = _stated_facts([(name, _render_structure(bridge), "eq_comm" if definitions is None else
-                              _theory_clause_proof(graph, bridge, definitions, position >= bridged))
+                              _theory_clause_proof(graph, bridge, definitions, position >= bridged, atom_indices,
+                                                   variable_indices))
                              for position, ((bridge, definitions), name) in enumerate(zip(bridges, names))],
                             _formula(graph, conclusion))
     attempt.append("refine Classical.byContradiction ?_")
@@ -9678,17 +9808,75 @@ def _unfolded_theory_tactic(graph, definitions):
     return "unfold %s; %s" % (" ".join(definitions), _theory_tactic(graph))
 
 
-def _theory_clause_proof(graph, structure, definitions, clause):
+def _theory_clause_proof(graph, structure, definitions, clause, atom_indices=None, variable_indices=None):
     """The proof of a bridge or theory clause as a fact of a cnf lemma: the theory tactic over the unfolded leaves.
 
     A theory clause (_theory_clauses) over products of Int terms is first
     proved by the signs of their factors (_sign_split_clause), which the
-    theory tactic does not find. An argument of _stated_facts: the tactics
-    fail when they do not prove the fact (_fact_tactics).
+    theory tactic does not find. With arrays, a theory clause the unfolded
+    leaves do not prove (a read through an ite of a store: the unfold
+    leaves array terms folded) is proved next with the facts _grind_lemma
+    states, the ite gates and the array axioms' instances over its leaves
+    (_theory_fact_body). An argument of _stated_facts: the tactics fail
+    when they do not prove the fact (_fact_tactics).
     """
     unfolded = [_unfolded_theory_tactic(graph, definitions)]
+    alternatives = [unfolded]
+    if clause and graph.arrays and atom_indices is not None:
+        body = _theory_fact_body(graph, structure, atom_indices, variable_indices)
+        if body is not None:
+            alternatives.append(body)
     split = _sign_split_clause(graph, structure) if clause else None
-    return _fact_tactics(unfolded) if split is None else _fact_tactics(split, unfolded)
+    return _fact_tactics(*alternatives) if split is None else _fact_tactics(split, *alternatives)
+
+
+# The most facts (gates and array facts) a theory clause of a cnf lemma is
+# proved with (_theory_fact_body).
+_THEORY_FACT_FACTS = 64
+
+
+def _theory_fact_body(graph, structure, atom_indices, variable_indices):
+    """Tactic lines proving a theory clause over its leaves as _grind_lemma's unfolded body does, or None.
+
+    The term ite gates (_folded_ite_gates) and the array facts
+    (_array_helpers) of the nodes under the clause's leaves are stated
+    folded and reverted, the definitions unfolded, and the theory tactic
+    runs with the facts stated after the unfold (_theory_helpers).
+    """
+    nodes, pending = set(), [structure]
+    while pending:
+        current = pending.pop()
+        if current[0] == "leaf":
+            if current[1] < 0:
+                return None  # a synthetic pair leaf of a distinct: no node of its own
+            nodes.add(current[1])
+        pending.extend(_structure_children(current))
+    if not nodes:
+        return None
+    reachable = _reachable(graph, *sorted(nodes))[0]
+    gates, names, mentioned = (_folded_ite_gates(graph, reachable) if graph.arithmetic else ([], [], set()))
+    lines_a, names_a, nodes_a, array_facts, _ = _array_helpers(graph, reachable, atom_indices, variable_indices)
+    gates, names, mentioned = gates + lines_a, names + names_a, mentioned | nodes_a
+    if len(gates) + len(array_facts) > _THEORY_FACT_FACTS:
+        # A clause over a large ite DAG (SMT-LIB dlx-regfile: one read of
+        # each of two processor states, 570 gates): its grind runs out of
+        # the lemma's heartbeats, which `first` does not catch, where the
+        # failing attempt without the facts leaves the lemma its fallback.
+        return None
+    remaining = reachable | (_reachable(graph, *sorted(mentioned))[0] if mentioned else set())
+    body = list(gates)
+    if names:
+        body.append("revert " + " ".join(names))
+    roots = sorted(nodes) + sorted(mentioned)
+    definitions = _definition_names(graph, remaining, roots)
+    if definitions:
+        body.append("unfold " + " ".join(definitions))
+    if names:
+        body.append("intro " + " ".join(names))
+    body.extend(helper.strip() for helper in _theory_helpers(graph, reachable, atom_indices, variable_indices,
+                                                              array_facts=array_facts))
+    body.append(_theory_tactic(graph))
+    return body
 
 
 def _cnf_refutation(graph, memo, structure, bridges, budget=1, sweep=None):
@@ -9891,7 +10079,22 @@ _THEORY_EXPRESSIONS = {
     z3.Z3_OP_ITE: lambda args: z3.If(args[0], args[1], args[2]), z3.Z3_OP_AND: lambda args: z3.And(args),
     z3.Z3_OP_OR: lambda args: z3.Or(args), z3.Z3_OP_NOT: lambda args: z3.Not(args[0]),
     z3.Z3_OP_IMPLIES: lambda args: z3.Implies(args[0], args[1]), z3.Z3_OP_XOR: lambda args: z3.Xor(args[0], args[1]),
+    z3.Z3_OP_SELECT: lambda args: z3.Select(args[0], args[1]),
+    z3.Z3_OP_STORE: lambda args: z3.Store(args[0], args[1], args[2]),
 }
+
+
+def _theory_sort(graph, name, context):
+    """The z3 sort of a certificate sort name in context: Bool, Int, Real, an input sort, or an array of these; else None."""
+    components = _array_components(name)
+    if components:
+        index, element = (_theory_sort(graph, component, context) for component in components)
+        return None if index is None or element is None else z3.ArraySort(index, element)
+    if name in ("Bool", "Int", "Real"):
+        return {"Bool": z3.BoolSort, "Int": z3.IntSort, "Real": z3.RealSort}[name](context)
+    if name in graph.carriers:
+        return z3.DeclareSort(name, context)
+    return None
 
 
 def _theory_expression(graph, node, context, atom_indices, memo):
@@ -9919,7 +10122,7 @@ def _theory_expression(graph, node, context, atom_indices, memo):
                 memo[current] = None
             elif decl.kind == z3.Z3_OP_XOR and len(children) != 2:
                 memo[current] = None
-            elif decl.kind == z3.Z3_OP_UNINTERPRETED:
+            elif decl.kind in (z3.Z3_OP_UNINTERPRETED, z3.Z3_OP_CONST_ARRAY):
                 memo[current] = functions[current](*children)
             else:
                 memo[current] = _THEORY_EXPRESSIONS[decl.kind](children)
@@ -9934,6 +10137,15 @@ def _theory_expression(graph, node, context, atom_indices, memo):
         elif decl.kind == z3.Z3_OP_UNINTERPRETED and not arguments and decl.range in ("Int", "Real"):
             sort = z3.IntSort(context) if decl.range == "Int" else z3.RealSort(context)
             memo[current] = z3.Const("v%d" % graph.nodes[current].declaration, sort)
+        elif decl.kind == z3.Z3_OP_CONST_ARRAY:
+            # ((as const (Array I E)) v): z3's constant array of the sort.
+            sort = _theory_sort(graph, decl.range, context)
+            if sort is None:
+                memo[current] = None
+            else:
+                functions[current] = lambda value, sort=sort: z3.K(sort.domain(), value)
+                pending.append((current, True))
+                pending.extend((argument, False) for argument in arguments)
         elif decl.kind == z3.Z3_OP_UNINTERPRETED:
             function = _theory_function(graph, current, context)
             if function is None:
@@ -9962,11 +10174,9 @@ def _theory_function(graph, node, context):
     does, never more). None over an array sort.
     """
     decl = graph.decl(node)
-    names = decl.domain + (decl.range,)
-    if any(name not in ("Bool", "Int", "Real") and name not in graph.carriers for name in names):
+    sorts = [_theory_sort(graph, name, context) for name in decl.domain + (decl.range,)]
+    if any(sort is None for sort in sorts):
         return None
-    sorts = [{"Bool": z3.BoolSort, "Int": z3.IntSort, "Real": z3.RealSort}[name](context)
-             if name in ("Bool", "Int", "Real") else z3.DeclareSort(name, context) for name in names]
     return z3.Function(("f%d" if decl.domain else "u%d") % graph.nodes[node].declaration, *sorts)
 
 

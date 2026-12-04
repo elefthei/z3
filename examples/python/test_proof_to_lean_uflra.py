@@ -594,8 +594,9 @@ class TestMixedValidation(unittest.TestCase):
 
     def test_theory_expressions_declare_uninterpreted_symbols(self):
         # The oracle of _theory_clauses reads applications and constants of
-        # an uninterpreted sort (Bool and Real arguments too), and leaves a
-        # term over an array sort free.
+        # an uninterpreted sort (Bool and Real arguments too), and of an
+        # array sort over these (z3's arrays: reads through stores and ites
+        # of arrays, test_proof_to_lean_shared_ite.py).
         uninterpreted = z3.Z3_OP_UNINTERPRETED
         declarations = (
             proof_to_lean._Declaration(uninterpreted, "a", (), "U"),
@@ -614,8 +615,8 @@ class TestMixedValidation(unittest.TestCase):
         self.assertEqual(str(expression), "f4(f3(u0, v1, a0))")
         self.assertTrue(z3.is_bool(expression))
         self.assertEqual(memo[0].sort().name(), "U")
-        self.assertIsNone(proof_to_lean._theory_expression(graph, 6, context, {2: 0}, memo))
-        self.assertIsNone(proof_to_lean._theory_expression(graph, 5, context, {2: 0}, memo))
+        self.assertEqual(str(proof_to_lean._theory_expression(graph, 6, context, {2: 0}, memo)), "f6(u5)")
+        self.assertEqual(str(memo[5].sort()), "Array(Int, U)")
 
     def test_theory_expressions_leave_enumeration_constructors_free(self):
         # A constant of an enumeration sort is declared as one of an

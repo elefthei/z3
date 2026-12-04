@@ -6134,6 +6134,40 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### cnf lemmas over shared Boolean ites (2026-12-03)
+
+A chain of `let`-shared Boolean ites, each level (ite c L (ite d L T))
+over the level L below it (the shape of SMT-LIB QF_AUFLIA cvc/dlx-regfile),
+exported and failed in Lean from depth 8 (1.7 KB): its one cnf lemma's
+structural attempt was not found, and the fallback grind over the
+unfolded formula (2^n leaves) ran out of heartbeats. Two causes, fixed:
+
+- The theory clauses of a cnf lemma (`_theory_clauses`) came from an
+  oracle that left array terms free, so a leaf over a read through an ite
+  of a store had no clause and the search gave up. The oracle now reads
+  arrays as z3's (`_theory_sort`; select, store, constant arrays, functions
+  into and over arrays), and a theory clause the unfolded leaves do not
+  prove is proved next with the ite gates and array facts `_grind_lemma`
+  states, over the clause's leaves only (`_theory_fact_body`, at most
+  `_THEORY_FACT_FACTS` facts, as a grind that runs out of heartbeats is not
+  caught by `first`).
+- The prover settled a Boolean ite (c and a) or (not c and b) whose
+  branches both hold only by splitting on c, inside the splits above it:
+  over the shared chain every level was split again under every level
+  above (6.6 MB of tactics at depth 8). In classical mode
+  `_PropositionalProver.refutation` now evaluates every gate the facts
+  determine first (`_evaluated`, Kleene-style plus that ite rule by
+  `Classical.em`), one `have` per gate over its operands' names, and the
+  search starts from those values (2.9 KB at depth 8).
+
+Nothing new is trusted: the oracle only proposes clauses, and every fact
+and step is checked by Lean. Tests: `test_proof_to_lean_shared_ite.py`
+(depths 8 and 12 verify, each in seconds; depths 4 and 6 kept). Not
+covered: dlx-regfile itself (slow tier) still fails. Its cnf lemma rests on
+one theory fact over two reads of 570-gate processor-state array DAGs,
+which the rewriter rewrote. Proving that needs equivalence of term DAGs
+under the rewriter, not propositional reasoning.
+
 ### Proof trimming of nonlinear and List logs (2026-12-03)
 
 The exporter trims every clause log above 4 KB with `z3 -smt2
