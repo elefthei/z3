@@ -1014,8 +1014,10 @@ rewriter's split of (= (* m n) 0) into (or (= m 0) (= n 0)). What Z3 knows
 about a product from its factors is certified by polynomial refutations. A
 clause that holds by what its products denote has one: the bounds and
 equalities its literals deny (strict bounds tightened, products multiplied
-out over the atoms that are none), the square of every atom, an equality
-times an atom, and products of two of these, as many rounds deep as the
+out over the atoms that are none), the square of every atom, the square
+(2 q x + p)^2 of an atom x bounded by a fact x <= r or x >= r with r = p / q
+(r^3 - x^3 = (r - x) ((x + r/2)^2 + 3 r^2 / 4), so a bound bounds a cube),
+an equality times an atom, and products of two of these, as many rounds deep as the
 degree of the literals, sum with nonnegative multipliers (any, for a
 product with an equality) to a negative constant. Z3's nonlinear solver
 looks for one as the evidence of an nla lemma (nla_lemma.cpp); the hint's

@@ -6133,6 +6133,28 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### Lemmas over cubes: a bound times a shifted square (2026-12-03)
+
+Cube inputs (x^3 = 2, 3, 5, 26, -2; x^3 = 8, 27, 64 with x not the root;
+1 < x^3 < 8) exported and failed in Lean: a lemma whose literals deny x^3
+= c and x <= 1 (or a cut x >= 3 against x^3 = 8) was left to grind, as
+`polynomial_refutation` had no product that bounds a cube by a bound on
+its base. That takes a fact times the square of the atom plus a constant:
+r^3 - x^3 = (r - x) ((x + r/2)^2 + 3 r^2 / 4). The search now derives, for
+every fact over one atom x of root r = p / q, the square (2 q x + p)^2
+(`_shifted_squares`, a derivation `("shifted-square", x, 2q, p)`), and the
+products of facts with it are found as any other product of the rounds;
+in Lean the square is nonnegative by the case split on the sign of its
+base that proves the square of an atom. The sum is still checked in exact
+arithmetic and proved by grind's ring normalization; nothing new is
+trusted. Squares of one atom plus a constant leave the square of a sum
+(`(m + n)^2 <= -1`) unrefuted. Tests: `test_proof_to_lean_nla_cubes.py`
+(five fact sets refuted, four satisfiable ones not; nine cube inputs and
+four regressions verified in Lean). `cube_is_two`, which round 13 pinned
+as uncertified, is certified now; the uncertified placeholders of
+`test_proof_to_lean_nla.py` and `test_proof_to_lean_sign_split.py` are
+m^5 = 2 instead.
+
 ### Datatypes with array fields (2026-12-03)
 
 A record with an array field (a memory of cells and a size, a program

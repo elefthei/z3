@@ -6701,8 +6701,12 @@ def _product_absurd(graph, bounds, refutation, suffix):
                 first, first_proof, second_proof, identity), True
         if derivation[0] == "atom":
             return _term(graph, derivation[1]), None, False
-        if derivation[0] == "square":
+        if derivation[0] in ("square", "shifted-square"):
+            # The square of an atom, or of a atom + b (a bound on the atom
+            # makes it one of an odd power's factors), by the sign of the base.
             atom = _term(graph, derivation[1])
+            if derivation[0] == "shifted-square":
+                atom = "(((%d : Int)) * %s + ((%d : Int)))" % (derivation[2], atom, derivation[3])
             return "(%s * %s)" % (atom, atom), (
                 "((Int.le_total ((0 : Int)) %s).elim (fun _s => Int.mul_nonneg _s _s) "
                 "(fun _s => Int.mul_nonneg_of_nonpos_of_nonpos _s _s))" % atom), False

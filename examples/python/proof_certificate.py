@@ -2008,9 +2008,17 @@ def polynomial_refutation(facts):
     given equality (z3test nl13: m <= -1 and m >= -1 make m + 1 = 0, which
     times n is m n + n = 0).
 
+    A bound on one atom, x <= r or x >= r, bounds an odd power of x only
+    through a square of x plus a constant: r^3 - x^3 = (r - x) ((x + r/2)^2
+    + 3 r^2 / 4). So the square (a x + b)^2 of every atom x and root r of
+    such a fact, with a x + b = 2 q x + p for r = p / q, is a derived fact
+    too (_shifted_squares), nonnegative as every square is; a product of
+    the fact with it is then found as any product of two derived facts.
+
     Returns the (multiplier, derivation) pairs of the sum. A derivation is
     ("fact", position), ("pinned", position, position), ("square", atom),
-    or ("product", derivation, derivation), in which an equality may be
+    ("shifted-square", atom, a, b) for (a atom + b)^2 with integers a and
+    b, or ("product", derivation, derivation), in which an equality may be
     multiplied by ("atom", atom). Facts of degree one have no polynomial
     refutation that is not a linear one, the business of the linear checks:
     None.
@@ -2021,6 +2029,7 @@ def polynomial_refutation(facts):
     atoms = sorted({atom for _, polynomial in facts for monomial in polynomial for atom in monomial})
     derived = [(("fact", position), equality, polynomial) for position, (equality, polynomial) in enumerate(facts)]
     derived += [(("square", atom), False, {(atom, atom): Fraction(1)}) for atom in atoms]
+    derived += [((("shifted-square",) + shift), False, polynomial) for shift, polynomial in _shifted_squares(facts)]
     equalities = [(("fact", position), polynomial) for position, (equality, polynomial) in enumerate(facts)
                   if equality]
     for first, (first_equality, first_polynomial) in enumerate(facts):
@@ -2058,6 +2067,30 @@ def polynomial_refutation(facts):
             return None
         begin = end
     return _polynomial_combination(derived)
+
+
+def _shifted_squares(facts):
+    """((atom, a, b), polynomial) for the squares (a atom + b)^2 polynomial_refutation derives from bounds on one atom.
+
+    For every fact a1 atom + a0 (>=, or =) 0 over the single atom, of root r
+    = -a0 / a1 = p / q in lowest terms, the square of 2 q atom + p, which is
+    4 q^2 (atom + r / 2)^2: the square that bounds atom^3 by r^3. Each
+    (atom, a, b) once, in the order of the facts.
+    """
+    squares, seen = [], set()
+    for _, polynomial in facts:
+        monomials = [monomial for monomial in polynomial if monomial]
+        if len(monomials) != 1 or len(monomials[0]) != 1 or not polynomial.get((), 0):
+            continue
+        atom = monomials[0][0]
+        root = -Fraction(polynomial[()]) / polynomial[monomials[0]]
+        shift = (atom, 2 * root.denominator, root.numerator)
+        if shift in seen:
+            continue
+        seen.add(shift)
+        _, a, b = shift
+        squares.append((shift, {(atom, atom): Fraction(a * a), (atom,): Fraction(2 * a * b), (): Fraction(b * b)}))
+    return squares
 
 
 def _polynomial_combination(derived):
