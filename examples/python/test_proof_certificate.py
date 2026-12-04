@@ -1897,16 +1897,14 @@ class TestFragmentClassification(unittest.TestCase):
             ("(declare-const x Real)(assert (> (^ x 2.0) 1.0))", r"unsupported arithmetic operator: \^"),
             # A power stays out over Int too (Z3 names the Int one **).
             ("(declare-const x Int)(assert (> (^ x 2) 1))", r"unsupported arithmetic operator: \*\*"),
-            # Integer div and mod by a zero numeral are uninterpreted in
-            # SMT-LIB and total in Lean; so is Z3's rem, by a term too. (div
-            # and mod by a term, (div x y), (mod x (f 2)), (mod x (* y y)),
-            # moved to test_proof_to_lean_division.py, where they are
-            # accepted.)
+            # Integer div, mod, and Z3's rem by a zero numeral are
+            # uninterpreted in SMT-LIB and total in Lean. (div and mod by a
+            # term, (div x y), (mod x (f 2)), (mod x (* y y)), moved to
+            # test_proof_to_lean_division.py, and rem by a term, (rem x y), to
+            # test_proof_to_lean_rem.py, where they are accepted.)
             ("(declare-const x Int)(assert (> (div x 0) 1))", "integer div is supported only by a nonzero constant"),
             ("(declare-const x Int)(assert (> (mod x (- 1 1)) 1))", "integer mod is supported only by a nonzero constant"),
             ("(declare-const x Int)(assert (> (rem x 0) 1))", "integer rem is supported only by a nonzero constant"),
-            ("(declare-const x Int)(declare-const y Int)(assert (> (rem x y) 1))",
-             "integer rem is supported only by a nonzero constant"),
             ("(declare-fun f (Real) Real)(declare-const x Real)(assert (> (/ 1.0 (f x)) 1.0))", "division"),
             ("(declare-const p Bool)(declare-const x Real)(assert (> (/ 1.0 (ite p x 1.0)) 2.0))", "division"),
         ]:

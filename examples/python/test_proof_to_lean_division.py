@@ -175,11 +175,11 @@ FORMERLY_REJECTED = [
 ]
 
 # Still outside: by a zero numeral (uninterpreted, every certificate would
-# have to say so explicitly), and Z3's rem.
+# have to say so explicitly). Z3's rem by a term is pinned as accepted in
+# test_proof_to_lean_rem.py.
 STILL_REJECTED = {
     "(declare-const x Int)(assert (> (div x 0) 1))": "integer div is supported only by a nonzero constant",
-    "(declare-const x Int)(declare-const y Int)(assert (> (rem x y) 1))":
-        "integer rem is supported only by a nonzero constant",
+    "(declare-const x Int)(assert (> (rem x 0) 1))": "integer rem is supported only by a nonzero constant",
 }
 
 
