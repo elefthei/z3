@@ -6134,6 +6134,28 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### Array-term DAGs equal modulo Z3's rewriter (2026-12-03)
+
+A lemma relating an input's chain of stores and array ites to the chain
+Z3's rewriter makes of it ((ite c m m) to m, (store (store m i v) i w) to
+(store m i w), (ite (not c) x y) to (ite c y x)) was proved by grind over
+both chains' facts, which split every ite condition and index: a store
+chain of depth 32 or 64 and an equal-branches chain of depth 16 ran out of
+heartbeats. `_rewrite_equalities` now keys every term under the lemma by
+its rewritten form over its children's keys (numbered, so shared children
+are not repeated) and proves each term equal to the first term of its key,
+one `have` per node: congruence after unfolding the definition, `ite_self`,
+`_store_store`, or a case split on a negated condition. With the steps' own
+facts cleared, grind closes the lemma by congruence over the folded terms
+(`_rewrite_equalities_tactic`), an alternative of `_grind_lemma` with arrays
+and of a cnf lemma's theory clauses (`_theory_clause_proof`); when no two
+terms share a key nothing is added. Depth 64 of stores now checks in 15 s
+and depth 16 of equal branches in about a second. Tests:
+`test_proof_to_lean_array_rewrites.py`. Not covered: a read pushed through
+an ite (select of ite to ite of selects; the generator's negated-condition
+chain at depth 10, and dlx-regfile's `formula_400`, which these rules do
+not relate).
+
 ### cnf lemmas over shared Boolean ites (2026-12-03)
 
 A chain of `let`-shared Boolean ites, each level (ite c L (ite d L T))

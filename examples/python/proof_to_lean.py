@@ -4342,6 +4342,13 @@ def _grind_lemma(graph, node, prefix, atom_indices, variable_indices, opaque_tac
         "    : %s := by" % statement,
     ]
     alternatives = [] if structural is None else [structural]
+    if graph.arrays:
+        # Terms Z3's rewriter made equal (ite_self, a store over a store at
+        # its index, an ite of a negation), equated node by node: grind over
+        # the unfolded terms split every ite and index (_rewrite_equalities).
+        rewritten = _rewrite_equalities_tactic(graph, conclusions, variable_indices)
+        if rewritten is not None:
+            alternatives.append(rewritten)
     if atoms:
         # Outside the atoms first; the fallback unfolds the atoms and
         # everything under them (a child shared with the outside occurs
@@ -9808,6 +9815,154 @@ def _unfolded_theory_tactic(graph, definitions):
     return "unfold %s; %s" % (" ".join(definitions), _theory_tactic(graph))
 
 
+def _rewrite_equalities(graph, nodes, variable_indices):
+    """`have` lines equating the terms under nodes that Z3's rewriter makes equal, one rule per node, and their names.
+
+    Two array-term DAGs can be equal only modulo Z3's rewriting: (ite c m
+    m) is m, (store (store m i v) i w) is (store m i w), and (ite (not c) x
+    y) is (ite c y x). A lemma relating them (an input's chain of stores and
+    ites read against the chain the rewriter made of it; SMT-LIB QF_AUFLIA
+    dlx-regfile's processor state) was handed to grind, which split every
+    ite condition and every index, exponentially in the depth. Here every
+    term reachable from nodes gets a key, its rewritten form over its
+    children's keys, and each term whose key a term before it has (ids are
+    topological) is proved equal to that term, its representative, from
+    its children's equalities: congruence after unfolding its definition,
+    ite_self, _store_store, or a case split on the condition for a negated
+    one. Each step is one `have` over definition names; nothing is case
+    split over the DAG, and the facts let grind close the lemma by
+    congruence over the folded terms. Formulas are keyed by node, Boolean
+    ites and other theories' terms by their operator and children.
+    Returns ([], []) when no two terms share a key.
+    """
+    terms = sorted(node for node in _reachable(graph, *sorted(nodes))[0] if graph.is_term(node))
+    keys, representative, forms, interned = {}, {}, {}, {}
+
+    def key(node):
+        return keys[node] if graph.is_term(node) else ("node", node)
+
+    def intern(structure):
+        # Keys are numbered: a key spelling out its children's keys would
+        # repeat a shared child at every use, exponentially in the depth.
+        return interned.setdefault(structure, len(interned))
+
+    for node in terms:
+        kind, arguments = graph.kind(node), graph.arguments(node)
+        form = None
+        if kind == z3.Z3_OP_ITE:
+            condition, then_branch, else_branch = arguments
+            if key(then_branch) == key(else_branch):
+                form = ("self",)
+                keys[node] = key(then_branch)
+            elif graph.kind(condition) == z3.Z3_OP_NOT:
+                form = ("not", graph.arguments(condition)[0])
+                keys[node] = intern(("ite", ("node", form[1]), key(else_branch), key(then_branch)))
+            else:
+                keys[node] = intern(("ite", ("node", condition), key(then_branch), key(else_branch)))
+        elif (kind == z3.Z3_OP_STORE and graph.kind(arguments[0]) == z3.Z3_OP_STORE
+              and key(graph.arguments(arguments[0])[1]) == key(arguments[1])):
+            inner = graph.arguments(arguments[0])
+            form = ("store",)
+            keys[node] = intern(("app", graph.nodes[node].declaration, key(inner[0]), key(arguments[1]),
+                                 key(arguments[2])))
+        else:
+            keys[node] = intern(("app", graph.nodes[node].declaration) + tuple(key(argument)
+                                                                              for argument in arguments))
+        forms[node] = form
+        representative.setdefault(keys[node], node)
+    if all(representative[keys[node]] == node for node in terms):
+        return [], []
+    members = {}
+    for node in terms:
+        members.setdefault(keys[node], []).append(node)
+    shared = {node for nodes_ in members.values() if len(nodes_) > 1 for node in nodes_}
+    equal = {}  # a term that is not its key's representative -> the name of term = representative
+
+    def name_of(node):
+        return "term_%d" % node
+
+    def rep_term(child):
+        if graph.is_term(child) and child in equal:
+            return _term(graph, representative[keys[child]])
+        return _term(graph, child) if graph.is_term(child) else _formula(graph, child)
+
+    def rewrites(*children):
+        names = []
+        for child in children:
+            if child in equal and equal[child] not in names:
+                names.append(equal[child])
+        return names
+
+    def rewrite_tactic(names, *extra):
+        names = list(names) + list(extra)
+        return "; rw [%s]" % ", ".join(names) if names else ""
+
+    lines, names, canonical = [], [], {}  # canonical: the proof name of term = its key's expression, by node
+
+    def canonical_proof(node):
+        """The name of a proof of term = the key's expression (the representative's body over representatives)."""
+        if node in canonical:
+            return canonical[node]
+        kind, arguments, form = graph.kind(node), graph.arguments(node), forms[node]
+        if form == ("store",):
+            inner = graph.arguments(arguments[0])
+            expression = "(_store %s %s %s)" % (rep_term(inner[0]), rep_term(arguments[1]), rep_term(arguments[2]))
+            tactic = "by unfold %s %s%s" % (
+                name_of(node), name_of(arguments[0]),
+                rewrite_tactic(rewrites(inner[0], inner[1], arguments[1], arguments[2]), "_store_store"))
+        elif form is not None and form[0] == "not":
+            condition = form[1]
+            expression = "(@ite %s %s (Classical.propDecidable _) %s %s)" % (
+                graph.lean_type(node), _formula(graph, condition), rep_term(arguments[2]), rep_term(arguments[1]))
+            tactic = "by unfold %s formula_%d%s; by_cases _h : %s <;> simp [_h]" % (
+                name_of(node), arguments[0], rewrite_tactic(rewrites(arguments[1], arguments[2])),
+                _formula(graph, condition))
+        else:
+            expression = _term_body(graph, node, variable_indices, rep_term, rep_term)
+            changed = rewrites(*arguments)
+            tactic = "by unfold %s%s" % (name_of(node), rewrite_tactic(changed)) if changed else "rfl"
+        proof = "_ec%d" % node
+        lines.append("have %s : %s = %s := %s" % (proof, _term(graph, node), expression, tactic))
+        canonical[node] = proof
+        return proof
+
+    for node in terms:
+        if node not in shared or representative[keys[node]] == node:
+            continue
+        target = representative[keys[node]]
+        proof = "_ek%d" % node
+        if forms[node] == ("self",):
+            arguments = graph.arguments(node)
+            tactic = "by unfold %s%s" % (name_of(node), rewrite_tactic(rewrites(arguments[1], arguments[2]),
+                                                                        "ite_self"))
+            lines.append("have %s : %s = %s := %s" % (proof, _term(graph, node), _term(graph, target), tactic))
+        else:
+            lines.append("have %s : %s = %s := (%s).trans (%s).symm" % (
+                proof, _term(graph, node), _term(graph, target), canonical_proof(node), canonical_proof(target)))
+        equal[node] = proof
+        names.append(proof)
+    return lines, names
+
+
+def _rewrite_equalities_tactic(graph, nodes, variable_indices):
+    """Tactic lines closing a goal over nodes by the equalities of _rewrite_equalities, or None when there are none.
+
+    The goal's formula definitions are unfolded (each by itself, as the
+    caller may have unfolded some), the terms stay folded, and the theory
+    tactic closes it by congruence over the stated equalities.
+    """
+    lines, names = _rewrite_equalities(graph, nodes, variable_indices)
+    if not names:
+        return None
+    formulas = [name for name in _definition_names(graph, _reachable(graph, *sorted(nodes))[0], sorted(nodes))
+                if name.startswith("formula_")]
+    # The steps' own facts (a term equal to its key's expression) are
+    # cleared: over ites and stores, grind would split them all again.
+    steps = [line.split()[1] for line in lines if line.startswith("have _ec")]
+    return (lines + (["clear " + " ".join(reversed(steps))] if steps else [])
+            + ["try unfold %s" % name for name in formulas] + [_theory_tactic(graph)])
+
+
 def _theory_clause_proof(graph, structure, definitions, clause, atom_indices=None, variable_indices=None):
     """The proof of a bridge or theory clause as a fact of a cnf lemma: the theory tactic over the unfolded leaves.
 
@@ -9823,11 +9978,28 @@ def _theory_clause_proof(graph, structure, definitions, clause, atom_indices=Non
     unfolded = [_unfolded_theory_tactic(graph, definitions)]
     alternatives = [unfolded]
     if clause and graph.arrays and atom_indices is not None:
+        leaves = _structure_leaf_nodes(structure)
+        rewritten = _rewrite_equalities_tactic(graph, leaves, variable_indices) if leaves else None
+        if rewritten is not None:
+            alternatives.append(rewritten)
         body = _theory_fact_body(graph, structure, atom_indices, variable_indices)
         if body is not None:
             alternatives.append(body)
     split = _sign_split_clause(graph, structure) if clause else None
     return _fact_tactics(*alternatives) if split is None else _fact_tactics(split, *alternatives)
+
+
+def _structure_leaf_nodes(structure):
+    """The nodes of a structure's leaves, or None when one is a synthetic pair leaf of a distinct (no node)."""
+    nodes, pending = set(), [structure]
+    while pending:
+        current = pending.pop()
+        if current[0] == "leaf":
+            if current[1] < 0:
+                return None
+            nodes.add(current[1])
+        pending.extend(_structure_children(current))
+    return nodes
 
 
 # The most facts (gates and array facts) a theory clause of a cnf lemma is
@@ -9843,14 +10015,7 @@ def _theory_fact_body(graph, structure, atom_indices, variable_indices):
     folded and reverted, the definitions unfolded, and the theory tactic
     runs with the facts stated after the unfold (_theory_helpers).
     """
-    nodes, pending = set(), [structure]
-    while pending:
-        current = pending.pop()
-        if current[0] == "leaf":
-            if current[1] < 0:
-                return None  # a synthetic pair leaf of a distinct: no node of its own
-            nodes.add(current[1])
-        pending.extend(_structure_children(current))
+    nodes = _structure_leaf_nodes(structure)
     if not nodes:
         return None
     reachable = _reachable(graph, *sorted(nodes))[0]
