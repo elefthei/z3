@@ -1218,7 +1218,72 @@ static void tst_trim_deletes_clauses_with_repeated_literals() {
     ENSURE(rejected);
 }
 
+// An empty clause inferred under a theory hint without a checker plugin
+// (nla, nla-unsupported, arith) lost the literals false at base level, those
+// the hint denies. The trimmer assumed the empty clause itself and rejected
+// the log ("the empty clause is a theory axiom whose premises are unknown",
+// z3test nl37, round 17); it now assumes the clause of the hint's denied
+// literals and infers the empty clause from it, so the units that falsify
+// them are its core, and an assumption it does not use is left out. A hint
+// that writes an equality the other way round than its unit, (= y x) for
+// (= x y), is read as the unit's.
+static void tst_trim_hinted_empty_clause() {
+    char const* log =
+        "(declare-fun p () Bool)\n"
+        "(declare-fun q () Bool)\n"
+        "(declare-fun r () Bool)\n"
+        "(declare-fun x () Int)\n"
+        "(declare-fun y () Int)\n"
+        "(assume p)\n"
+        "(assume q)\n"
+        "(assume r)\n"
+        "(assume (= x y))\n"
+        "(declare-fun nla (Bool Bool Bool) Proof)\n"
+        "(infer (nla p q (= y x)))\n";
+    std::string out;
+    {
+        scoped_trim trim;
+        out = replay(log);
+    }
+    std::cout << out;
+    ENSURE(out.find("error") == std::string::npos);
+    for (char const* deps : {"(deps 0)", "(deps 1)", "(deps 3)", "(deps 4)", "(deps 5 "})
+        ENSURE(out.find(deps) != std::string::npos);
+    ENSURE(out.find("(deps 2)") == std::string::npos);
+    ENSURE(out.find("(nla ") != std::string::npos);
+}
+
+// A clause the nonlinear solver assumed carries its nlsat-assumed hint as
+// the last argument of the assume command (proof_clause_log._trimmer_input
+// moves it there from the "; assumed" comment). The trimmed log keeps the
+// hint, with the clause extended by the complements of the hint's facts, and
+// infers the logged clause from it by unit propagation, so the units of the
+// facts are in the core.
+static void tst_trim_keeps_assumed_hints() {
+    char const* log =
+        "(declare-fun p () Bool)\n"
+        "(declare-fun r () Bool)\n"
+        "(assume p)\n"
+        "(declare-fun nlsat-assumed (Int Bool) Proof)\n"
+        "(assume r (nlsat-assumed 1 p))\n"
+        "(assume (not r))\n"
+        "(declare-fun rup () Proof)\n"
+        "(infer rup)\n";
+    std::string out;
+    {
+        scoped_trim trim;
+        out = replay(log);
+    }
+    std::cout << out;
+    ENSURE(out.find("error") == std::string::npos);
+    ENSURE(out.find("nlsat-assumed") != std::string::npos);
+    for (char const* deps : {"(deps 0)", "(deps 1)", "(deps 2 ", "(deps 3)", "(deps 4 "})
+        ENSURE(out.find(deps) != std::string::npos);
+}
+
 void tst_proof_replay() {
+    tst_trim_hinted_empty_clause();
+    tst_trim_keeps_assumed_hints();
     tst_trim_double_negation();
     tst_trim_deletes_clauses_with_repeated_literals();
     tst_trim_satisfied_clause();

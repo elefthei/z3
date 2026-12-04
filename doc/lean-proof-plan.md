@@ -5401,10 +5401,11 @@ the lemmas `_nonlinear_lemma` tries (`_hinted_polynomial_lemma`): the
 logged clause, then with the complements of the hint's facts, the logged
 clause derived by unit propagation. The hint only proposes the lemma; the
 polynomial refutation is found again, the reconstructor re-derives it, and
-Lean proves it. Z3's trimmer drops the hints and the comments, so a
-trimmed log that assumes a clause not given by an assertion while the log
-it was cut from has `nlsat-assumed` hints raises `TrimmedAwayError` and
-the untrimmed log is replayed. Tests: `test_proof_to_lean_nlsat_assumed.py`
+Lean proves it. Z3's trimmer dropped the hints and the comments, so a
+trimmed log that assumed a clause not given by an assertion while the log
+it was cut from had `nlsat-assumed` hints raised `TrimmedAwayError` and
+the untrimmed log was replayed (the trimmer keeps the hints since
+2026-12-03, see "Proof trimming of nonlinear and List logs"). Tests: `test_proof_to_lean_nlsat_assumed.py`
 (nl37 q2 and q5, now without a `cnf` lemma, and four inputs where a square
 or a product selects a function's branch, all verified in Lean; a hint
 without the fact the clause needs certifies nothing). Not covered: a cut
@@ -6132,6 +6133,46 @@ Smaller inputs grow by up to 5% (the revert and intro lines). With arrays
 the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
+
+### Proof trimming of nonlinear and List logs (2026-12-03)
+
+The exporter trims every clause log above 4 KB with `z3 -smt2
+solver.proof.trim=true` and falls back to the untrimmed log, with a
+warning, when the trimmer fails or its output lacks what the replay needs.
+About 17 of 100 nonlinear and datatype test inputs, z3test nl37 q2/q5, and
+z3.16 q1 fell back, for three reasons, now fixed:
+
+- An empty clause inferred under a theory hint without a checker plugin
+  (`nla`, `nla-unsupported`, `arith`) lost the literals false at base
+  level, those the hint denies. The trimmer assumed the empty clause and
+  rejected it ("the empty clause is a theory axiom whose premises are
+  unknown"). `proof_cmds.cpp`'s trimmer now assumes the clause of the
+  hint's denied literals (`hint_clause`, an equality written the other way
+  round than its unit read as the unit's) and infers the empty clause from
+  it, as it already did for hints with a checker; the units are its core.
+  An empty clause whose hint has no literals stays rejected
+  (`tst_trim_assumed_empty_clauses`).
+- The trimmer dropped the `nlsat-assumed` hint of a clause nlsat assumed
+  (the log names it only in a `; assumed $h` comment). `trim_clause_log`
+  now passes the hint as the last argument of the `assume` command
+  (`_trimmer_input`); the trimmer assumes the clause with the complements
+  of the hint's facts, printed with the hint, and infers the logged clause
+  from it by `rup`, so the facts' units are in the core. The replay reads a
+  hint in that position (`_Replay.run`), and round 13's fallback for a
+  trimmed log without hints is gone.
+- A log over Z3's predeclared `(List T)` declares `List`, which a Z3
+  process reading the log back rejects ("sort already defined List"; a
+  script cannot declare `List` itself). `run_clause_log` leaves that
+  declaration out of the log (`_without_predeclared_list`); the replay
+  reads datatypes from the input.
+
+Nothing is trusted that was not: the trimmer only selects clauses, and the
+replay checks every one it keeps. Tests: `test_proof_to_lean_trimming.py`
+(seven inputs, one per defect group, trimmed without fallback and verified
+in Lean); C++ `tst_trim_hinted_empty_clause` and
+`tst_trim_keeps_assumed_hints` in `src/test/proof_replay.cpp`. The log
+printer still writes the `List` declaration (Z3's own reading of the log
+needs the strip).
 
 ### Lemmas over odd powers: a bound times squares of powers (2026-12-03)
 

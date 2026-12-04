@@ -38,11 +38,7 @@ from proof_certificate import (
 
 
 class TrimmedAwayError(ProofExportError):
-    """A trimmed log lacks clauses or hints the replay needs; the untrimmed log may have them.
-
-    See _Replay._nonlinear_lemma (unit clauses) and _Replay.assume (the
-    nlsat-assumed hints of assumed clauses).
-    """
+    """A trimmed log lacks clauses the replay needs; the untrimmed log may have them (_Replay._nonlinear_lemma)."""
 
 
 class TrimmedLog(str):
@@ -202,7 +198,24 @@ def run_clause_log(z3_executable, assertion_text, timeout=None, memory=None):
             raise ProofExportError("the solver did not report unsat: %s" % detail)
         if not os.path.exists(log):
             raise ProofExportError("the solver did not write a clause log")
-        return Path(log).read_text(encoding="utf-8")
+        return _without_predeclared_list(Path(log).read_text(encoding="utf-8"))
+
+
+# Z3's declaration of its predeclared (List T) as the clause log prints it.
+# A script cannot declare List itself (Z3 reports "sort already defined"), so
+# the line is always that of the predeclared sort, which a Z3 process reading
+# the log back, the trimmer (trim_clause_log), rejects as such.
+_PREDECLARED_LIST = "(declare-datatypes ((List 1)) ((par (k!00)((nil) (insert (head k!00) (tail (List k!00)))))))"
+
+
+def _without_predeclared_list(text):
+    """The clause log without its declaration of Z3's predeclared List.
+
+    Z3 reads the log's (List Int) as its own List again, so nothing the log
+    states changes; the replay reads datatypes from the input, and checks a
+    declaration only for being one of the input's.
+    """
+    return "".join(line for line in text.splitlines(keepends=True) if line.rstrip("\r\n") != _PREDECLARED_LIST)
 
 
 # The comment Z3 writes before a clause it assumes on a solver's word,
@@ -321,6 +334,28 @@ def _dependency_core(text):
     return "\n".join(result) + "\n"
 
 
+def _trimmer_input(text):
+    """The clause log as Z3's trimmer reads it.
+
+    The hint a "; assumed $h" comment names for the clause assumed after it
+    (an nlsat-assumed hint) becomes the last argument of that assume
+    command, which the trimmer keeps with the clause when the clause is in
+    the core (the replay reads it there, _Replay.run); the trimmer drops
+    comments. Nothing the log proves changes.
+    """
+    lines, result, pending = text.split("\n"), [], None
+    for line in lines:
+        match = _ASSUMED_COMMENT.match(line)
+        if match is not None:
+            pending = match.group(1)
+            continue
+        if pending is not None and line.startswith("(assume ") and line.endswith(")"):
+            line = line[:-1] + " " + pending + ")"
+        pending = None
+        result.append(line)
+    return "\n".join(result)
+
+
 def trim_clause_log(z3_executable, text, timeout=None, memory=None):
     """Reduce large logs with untrusted native dependencies; replay checks every retained step.
 
@@ -339,7 +374,7 @@ def trim_clause_log(z3_executable, text, timeout=None, memory=None):
         return text
     with tempfile.TemporaryDirectory(prefix="z3_clause_trim_") as directory:
         source = Path(directory) / "proof.smt2"
-        source.write_text(text, encoding="utf-8")
+        source.write_text(_trimmer_input(text), encoding="utf-8")
         run = _run_limited(z3_executable, ["-smt2", "solver.proof.trim=true", str(source)], timeout, memory,
                            "native proof trimming")
         if run.returncode or "(error" in run.stdout:
@@ -1897,9 +1932,6 @@ class _Replay:
         self.root = None
         self.logged_clauses = {}
         self.trimmed = False
-        # Whether the log is a trimmed one cut from a log with nlsat-assumed
-        # hints, which the trimmer drops with their "; assumed" comments (assume).
-        self.assumed_hints_trimmed = False
         self.uncertified = {}    # proof node of an axiom nothing certifies -> why (_require_certified)
         self.nonlinear = False   # whether the nonlinear solver left a lemma in the log (_nonlinear_lemma)
         self.default_maps = set()  # those of them that state the default value of a map
@@ -2065,9 +2097,6 @@ class _Replay:
             justified = self._hinted_polynomial_lemma(assumed, literals)
             if justified is not None:
                 return justified[0]
-        elif self.assumed_hints_trimmed:
-            raise TrimmedAwayError("the trimmed log drops the nlsat-assumed hints of its assumed clauses "
-                                   "(the untrimmed log has them): %s" % formula)
         lemma = self._polynomial_lemma(literals)
         if lemma is not None:
             return lemma
@@ -2771,7 +2800,6 @@ class _Replay:
 
     def run(self, text):
         terms = _Terms(self.context, self.assertions)
-        self.assumed_hints_trimmed = "nlsat-assumed" in getattr(text, "untrimmed", "")
         # Boolean variables of the sat core that have no expression are logged
         # as fresh constants k!<n>, for example goal2sat's internal true literal
         # when a Boolean unit is asserted. The clauses assuming them are not
@@ -2800,6 +2828,10 @@ class _Replay:
                         raise ProofExportError("duplicate or forward clause dependency")
                     dependencies = [self.logged_clauses[i] for i in ids]
                     command = command[:-1]
+            if head == "assume" and len(command) > 1 and isinstance(command[-1], str) and command[-1] in terms.hints:
+                # A trimmed log names an assumed clause's hint as its last
+                # argument (_trimmer_input), not in a comment before it.
+                hint_name, command = command[-1], command[:-1]
             if head == "declare-fun":
                 if len(command) != 4 or not isinstance(command[1], str) or not isinstance(command[2], list):
                     raise ProofExportError("malformed declaration in the clause log")

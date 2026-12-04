@@ -66,6 +66,7 @@ class proof_trim {
     bool_vector             m_is_infer;
     symbol                  m_rup;
     bool                    m_empty = false;
+    uint_set                m_atoms;    // ids of the atoms of the literals of the logged clauses
     
     void mk_clause(expr_ref_vector const& clause) {
         trim.init_clause();
@@ -76,6 +77,7 @@ class proof_trim {
     sat::bool_var mk_var(expr* arg) {
         while (arg->get_id() >= trim.num_vars())
             trim.mk_var();
+        m_atoms.insert(arg->get_id());
         return arg->get_id();
     }
         
@@ -107,10 +109,75 @@ public:
         m_rup = symbol("rup");
     }
     
-    void assume(expr_ref_vector const& clause) {
+    /**
+     * The literals a theory hint without a checker plugin denies: the
+     * complements of its Boolean arguments (for nla, nla-unsupported, arith,
+     * and the facts of nlsat-assumed). A logged clause under such a hint,
+     * the empty clause or an assumed one, lost them because they are false
+     * at base level, so the units that make them false are the premises the
+     * trimmer finds by propagation (infer, assume). Empty when the hint has
+     * no Boolean argument; an empty clause is then a theory axiom without
+     * premises, which trim rejects.
+     */
+    expr_ref_vector hint_clause(app* hint) {
+        expr_ref_vector lemma(m);
+        for (expr* arg : *hint) {
+            if (!m.is_bool(arg))
+                continue;
+            expr_ref complement(mk_not(m, arg), m);
+            // A hint may write an equality the other way round than the
+            // clauses that make it a unit, (= x 1) for (= 1 x): the
+            // trimmer's variables are the atoms as written, so take the
+            // one the logged clauses have.
+            expr* atom = complement, *lhs = nullptr, *rhs = nullptr;
+            bool negated = m.is_not(atom, atom);
+            if (m.is_eq(atom, lhs, rhs) && !m_atoms.contains(atom->get_id())) {
+                expr_ref reversed(m.mk_eq(rhs, lhs), m);
+                if (m_atoms.contains(reversed->get_id()))
+                    complement = negated ? expr_ref(m.mk_not(reversed), m) : reversed;
+            }
+            if (!lemma.contains(complement))
+                lemma.push_back(complement);
+        }
+        return lemma;
+    }
+
+    /**
+     * An assumed clause may carry a hint, the nlsat-assumed hint of a clause
+     * the nonlinear solver decided (the log names it in a comment before the
+     * clause; a client that wants it kept passes it as the last argument of
+     * the assume command). Like the lemma of a theory hint, the logged
+     * clause lost the literals of the hint's facts that are false at base
+     * level: the clause assumed is then the logged one with the complements
+     * of the facts (hint_clause), printed with the hint, and the logged
+     * clause is inferred from it by reverse unit propagation, so the units
+     * of the facts are in its core.
+     */
+    void assume(expr_ref_vector const& clause, app* hint = nullptr) {
+        if (hint && !is_rup(hint)) {
+            expr_ref_vector lemma(clause);
+            for (expr* complement : hint_clause(hint))
+                if (!lemma.contains(complement))
+                    lemma.push_back(complement);
+            if (lemma.size() != clause.size()) {
+                mk_clause(lemma);
+                trim.assume(m_clauses.size());
+                m_clauses.push_back(lemma);
+                m_clauses.back().push_back(hint);
+                m_is_infer.push_back(false);
+                mk_clause(clause);
+                trim.infer(m_clauses.size());
+                m_clauses.push_back(clause);
+                m_clauses.back().push_back(m.mk_const(m_rup, m.mk_proof_sort()));
+                m_is_infer.push_back(true);
+                return;
+            }
+        }
         mk_clause(clause);
         trim.assume(m_clauses.size());
         m_clauses.push_back(clause);
+        if (hint)
+            m_clauses.back().push_back(hint);
         m_is_infer.push_back(false);
     }
     
@@ -138,9 +205,12 @@ public:
             return;
 
         // A hint without a checker plugin has no clause of its own: the
-        // logged clause is assumed, as for any theory axiom.
-        if (hint && !is_rup(hint) && m_checker.has_rule(hint)) {
-            auto clause1 = m_checker.clause(hint);
+        // logged clause is assumed, as for any theory axiom, but for the
+        // empty clause, which is derived from the clause of its hint's
+        // literals (hint_clause) when it has one.
+        bool has_rule = hint && !is_rup(hint) && m_checker.has_rule(hint);
+        if (hint && !is_rup(hint) && (has_rule || clause.empty())) {
+            auto clause1 = has_rule ? m_checker.clause(hint) : hint_clause(hint);
             if (clause1.size() != clause.size()) {
                 mk_clause(clause1);
                 clause1.push_back(hint);
@@ -360,7 +430,7 @@ public:
         if (m_save)
             saver().assume(m_lits);
         if (m_trim)
-            trim().assume(m_lits);
+            trim().assume(m_lits, m_proof_hint);
         if (m_on_clause_eh)
             m_on_clause_eh(m_on_clause_ctx, assumption(), m_deps.size(), m_deps.data(), m_lits.size(), m_lits.data());
         m_lits.reset();
