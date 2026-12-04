@@ -408,7 +408,7 @@ namespace arith {
         bound_prop_mode propagation_mode() const;
 
         bool is_registered_var(theory_var v) const;
-        void ensure_column(theory_var v);
+        lp::lpvar ensure_column(theory_var v);
         lp::impq get_ivalue(theory_var v) const;
         rational get_value(theory_var v) const;
 
@@ -544,6 +544,7 @@ namespace arith {
         bool column_is_interesting(unsigned vi) const;
 
         bool get_value(euf::enode* n, expr_ref& val);
+        bool get_bound(euf::enode* n, rational& value, bool& strict, bool lower) const;
     };
 
 

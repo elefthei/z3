@@ -8682,28 +8682,105 @@ def is_finite_domain_value(a):
 #########################################
 
 class OptimizeObjective:
+    """Handle for an objective added with `Optimize.maximize()` or `Optimize.minimize()`.
+
+    After a successful `Optimize.check()`, the handle gives access to the optimal
+    value of its objective.
+
+    >>> x = Int('x')
+    >>> opt = Optimize()
+    >>> opt.add(x >= 2, x <= 10)
+    >>> h = opt.maximize(x)
+    >>> opt.check()
+    sat
+    >>> h.value()
+    10
+    """
+
     def __init__(self, opt, value, is_max):
         self._opt = opt
         self._value = value
         self._is_max = is_max
 
     def lower(self):
+        """Return the lower bound of the objective found by the last `Optimize.check()`.
+
+        >>> x = Int('x')
+        >>> opt = Optimize()
+        >>> opt.add(x >= 2, x <= 10)
+        >>> h = opt.minimize(x)
+        >>> opt.check()
+        sat
+        >>> h.lower()
+        2
+        """
         opt = self._opt
         return _to_expr_ref(Z3_optimize_get_lower(opt.ctx.ref(), opt.optimize, self._value), opt.ctx)
 
     def upper(self):
+        """Return the upper bound of the objective found by the last `Optimize.check()`.
+
+        >>> x = Int('x')
+        >>> opt = Optimize()
+        >>> opt.add(x >= 2, x <= 10)
+        >>> h = opt.maximize(x)
+        >>> opt.check()
+        sat
+        >>> h.upper()
+        10
+        """
         opt = self._opt
         return _to_expr_ref(Z3_optimize_get_upper(opt.ctx.ref(), opt.optimize, self._value), opt.ctx)
 
     def lower_values(self):
+        """Return the lower bound as a vector ``[a, b, c]`` of numerals.
+
+        The bound is ``a * oo + b + c * epsilon``, where ``oo`` stands for infinity
+        and ``epsilon`` for an arbitrarily small positive value.
+
+        >>> x = Int('x')
+        >>> opt = Optimize()
+        >>> h = opt.minimize(x)
+        >>> opt.check()
+        sat
+        >>> h.lower_values()
+        [-1, 0, 0]
+        """
         opt = self._opt
         return AstVector(Z3_optimize_get_lower_as_vector(opt.ctx.ref(), opt.optimize, self._value), opt.ctx)
 
     def upper_values(self):
+        """Return the upper bound as a vector ``[a, b, c]`` of numerals.
+
+        The bound is ``a * oo + b + c * epsilon`` (see `lower_values()`).
+        For a strict bound such as ``y < 5`` over the reals, the supremum is
+        ``5 - epsilon``.
+
+        >>> y = Real('y')
+        >>> opt = Optimize()
+        >>> opt.add(y < 5)
+        >>> h = opt.maximize(y)
+        >>> opt.check()
+        sat
+        >>> h.upper_values()
+        [0, 5, -1]
+        """
         opt = self._opt
         return AstVector(Z3_optimize_get_upper_as_vector(opt.ctx.ref(), opt.optimize, self._value), opt.ctx)
 
     def value(self):
+        """Return the optimal value: `upper()` for a maximization objective and
+        `lower()` for a minimization objective.
+
+        >>> x = Int('x')
+        >>> opt = Optimize()
+        >>> opt.add(x >= 2, x <= 10)
+        >>> h = opt.minimize(x)
+        >>> opt.check()
+        sat
+        >>> h.value()
+        2
+        """
         if self._is_max:
             return self.upper()
         else:
@@ -8895,24 +8972,53 @@ class Optimize(Z3PPObject):
             raise Z3Exception("model is not available")
 
     def unsat_core(self):
+        """Return a subset of the assumptions given to the last `check()` that is
+        sufficient for unsatisfiability.
+
+        >>> x = Int('x')
+        >>> p, q = Bools('p q')
+        >>> opt = Optimize()
+        >>> opt.add(Implies(p, x > 5), Implies(q, x < 3))
+        >>> opt.check(p, q)
+        unsat
+        >>> sorted(str(a) for a in opt.unsat_core())
+        ['p', 'q']
+        """
         return AstVector(Z3_optimize_get_unsat_core(self.ctx.ref(), self.optimize), self.ctx)
 
     def lower(self, obj):
+        """Return the lower bound of the objective handle `obj` (see `OptimizeObjective.lower()`).
+
+        >>> x = Int('x')
+        >>> opt = Optimize()
+        >>> opt.add(x >= 2, x <= 10)
+        >>> h = opt.minimize(x)
+        >>> opt.check()
+        sat
+        >>> opt.lower(h)
+        2
+        """
         if not isinstance(obj, OptimizeObjective):
             raise Z3Exception("Expecting objective handle returned by maximize/minimize")
         return obj.lower()
 
     def upper(self, obj):
+        """Return the upper bound of the objective handle `obj` (see `OptimizeObjective.upper()`).
+        """
         if not isinstance(obj, OptimizeObjective):
             raise Z3Exception("Expecting objective handle returned by maximize/minimize")
         return obj.upper()
 
     def lower_values(self, obj):
+        """Return the lower bound of `obj` as a vector (see `OptimizeObjective.lower_values()`).
+        """
         if not isinstance(obj, OptimizeObjective):
             raise Z3Exception("Expecting objective handle returned by maximize/minimize")
         return obj.lower_values()
 
     def upper_values(self, obj):
+        """Return the upper bound of `obj` as a vector (see `OptimizeObjective.upper_values()`).
+        """
         if not isinstance(obj, OptimizeObjective):
             raise Z3Exception("Expecting objective handle returned by maximize/minimize")
         return obj.upper_values()
@@ -9196,6 +9302,9 @@ class Tactic:
     def apply(self, goal, *arguments, **keywords):
         """Apply tactic `self` to the given goal or Z3 Boolean expression using the given options.
 
+        Pass `keep_sat_subgoals=True` to retain all satisfiable and undecided
+        subgoals. This option applies only to this call, not to `With` or tactic solvers.
+
         >>> x, y = Ints('x y')
         >>> t = Tactic('solve-eqs')
         >>> t.apply(And(x == 0, y >= x + 1))
@@ -9264,12 +9373,39 @@ def _or_else(t1, t2, ctx=None):
 def AndThen(*ts, **ks):
     """Return a tactic that applies the tactics in `*ts` in sequence.
 
+    By default, composition stops at the first subgoal decided satisfiable.
+    Pass `keep_sat_subgoals=True` when applying the tactic to retain all
+    satisfiable and undecided subgoals.
+
     >>> x, y = Ints('x y')
     >>> t = AndThen(Tactic('simplify'), Tactic('solve-eqs'))
     >>> t(And(x == 0, y > x + 1))
     [[Not(y <= 1)]]
     >>> t(And(x == 0, y > x + 1)).as_expr()
     Not(y <= 1)
+
+    Each empty subgoal can still reconstruct a different model:
+
+    >>> a, b, c = Ints('a b c')
+    >>> g = Goal()
+    >>> g.add(Or([a == i for i in range(4)]), a == b, c >= 0, c <= 6, c == a + b)
+    >>> t = AndThen('split-clause', 'solve-eqs')
+    >>> len(t(g))
+    1
+    >>> r = t(g, keep_sat_subgoals=True)
+    >>> [len(branch) for branch in r]
+    [0, 0, 0, 0]
+    >>> models = [branch.convert_model(Model()) for branch in r]
+    >>> sorted(tuple(m.eval(v).as_long() for v in (a, b, c)) for m in models)
+    [(0, 0, 0), (1, 1, 2), (2, 2, 4), (3, 3, 6)]
+    >>> len(t(g))
+    1
+    >>> s = t.solver()
+    >>> s.add(Or(a > 2, a == 0, a == 1), a > 0)
+    >>> s.check()
+    sat
+    >>> s.model().eval(a)
+    1
     """
     if z3_debug():
         _z3_assert(len(ts) >= 2, "At least two arguments expected")
@@ -9387,6 +9523,10 @@ def Repeat(t, max=4294967295, ctx=None):
     """Return a tactic that keeps applying `t` until the goal is not modified anymore
     or the maximum number of iterations `max` is reached.
 
+    By default, repetition stops at the first subgoal decided satisfiable.
+    Pass `keep_sat_subgoals=True` when applying the tactic to retain all
+    satisfiable and undecided subgoals.
+
     >>> x, y = Ints('x y')
     >>> c = And(Or(x == 0, x == 1), Or(y == 0, y == 1), x > y)
     >>> t = Repeat(OrElse(Tactic('split-clause'), Tactic('skip')))
@@ -9399,6 +9539,18 @@ def Repeat(t, max=4294967295, ctx=None):
     >>> t = Then(t, Tactic('propagate-values'))
     >>> t(c)
     [[x == 1, y == 0]]
+
+    >>> t = Repeat(OrElse('split-clause', 'solve-eqs'))
+    >>> c = Or(x == 0, x == 1)
+    >>> len(t(c))
+    1
+    >>> r = t(c, keep_sat_subgoals=True)
+    >>> [len(branch) for branch in r]
+    [0, 0]
+    >>> sorted(branch.convert_model(Model()).eval(x).as_long() for branch in r)
+    [0, 1]
+    >>> len(t(c))
+    1
     """
     t = _to_tactic(t, ctx)
     return Tactic(Z3_tactic_repeat(t.ctx.ref(), t.tactic, max), t.ctx)

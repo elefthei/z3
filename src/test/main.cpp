@@ -70,6 +70,11 @@
     X(len_abs) \
     X(small_object_allocator) \
     X(context_params) \
+    X(params) \
+    X(tactic_unused_params) \
+    X(qfbv_default_params) \
+    X(bv_canonical_sums) \
+    X(tactic_scope) \
     X(timeout) \
     X(proof_checker) \
     X(proof_replay) \
@@ -115,6 +120,7 @@
     X(escaped) \
     X(buffer) \
     X(chashtable) \
+    X(checked_int64) \
     X(egraph) \
     X(ex) \
     X(nlarith_util) \
@@ -137,6 +143,7 @@
     X(smt_context) \
     X(sat_config) \
     X(sat_unsat_core) \
+    X(sat_stale_lowest) \
     X(theory_dl) \
     X(model_retrieval) \
     X(model_based_opt) \
@@ -168,6 +175,7 @@
     X(nlsat) \
     X(opt_bounds) \
     X(opt_nlsat) \
+    X(opt_parse) \
     X(opt_pareto) \
     X(opt_quantifiers) \
     X(opt_value) \

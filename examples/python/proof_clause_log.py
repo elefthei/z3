@@ -58,6 +58,8 @@ class TrimmedLog(str):
 
 
 _NUMERAL = re.compile(r"^[0-9]+(\.[0-9]+)?$")
+# The array solver's fresh index into an uninterpreted sort (_Replay.run).
+_FRESH_INDEX = re.compile(r"^epsilon!\d+$")
 # The sort a log term's arguments take, for their numerals: an arithmetic
 # operator passes its own on, div, mod, rem, and to_real take Int arguments,
 # to_int and is_int Real ones (see _Terms.build).
@@ -1935,7 +1937,10 @@ class _Replay:
         self.uncertified = {}    # proof node of an axiom nothing certifies -> why (_require_certified)
         self.nonlinear = False   # whether the nonlinear solver left a lemma in the log (_nonlinear_lemma)
         self.default_maps = set()  # those of them that state the default value of a map
-        self.asserted = self.dag.rule(z3.Z3_OP_PR_ASSERTED, "asserted", 0)
+        # Names of the array solver's fresh indices epsilon!<n> (run), which
+        # the certificate cannot declare: a refutation must not use them.
+        self.fresh_indices = set()
+        self.asserted =self.dag.rule(z3.Z3_OP_PR_ASSERTED, "asserted", 0)
         self.hypothesis = self.dag.rule(z3.Z3_OP_PR_HYPOTHESIS, "hypothesis", 0)
         self.lemma = self.dag.rule(z3.Z3_OP_PR_LEMMA, "lemma", 1)
         self.mp = self.dag.rule(z3.Z3_OP_PR_MODUS_PONENS, "mp", 2)
@@ -2781,8 +2786,11 @@ class _Replay:
         certificate writes (proof_to_lean's _generic_defaults), where the
         axiom holds of every map. An input that names one keeps Lean's
         _default, of which the axiom is not a theorem.
+
+        So is a refutation that mentions one of the array solver's fresh
+        indices (self.fresh_indices), which the certificate does not declare.
         """
-        if not self.uncertified:
+        if not self.uncertified and not self.fresh_indices:
             return
         named = any(_names_default(assertion) for assertion in self.assertions)
         used, pending = set(), [self.root]
@@ -2791,6 +2799,12 @@ class _Replay:
             if node not in used:
                 used.add(node)
                 pending.extend(self.dag.nodes[node]["arguments"])
+        for node in used:
+            declaration = self.dag.declarations[self.dag.nodes[node]["declaration"]]
+            if (declaration["kind"] == z3.Z3_OP_UNINTERPRETED and not declaration["domain"]
+                    and declaration["name"] in self.fresh_indices):
+                raise ProofExportError("the refutation uses the array solver's fresh index %s"
+                                       % declaration["name"])
         rejected = {node for node in used.intersection(self.uncertified)
                     if named or node not in self.default_maps}
         if rejected:
@@ -2844,6 +2858,19 @@ class _Replay:
                     declared = name in terms.functions and terms.functions[name].arity() == len(command[2])
                 if not declared and command[2] == [] and command[3] == "Bool" and name.startswith("k!"):
                     phantoms.add(name)
+                    continue
+                if (not declared and command[2] == [] and _FRESH_INDEX.match(name)
+                        and isinstance(command[3], str) and _symbol(command[3]) in terms.sorts
+                        and _symbol(command[3]) not in terms.enumerations):
+                    # The array solver's index for the default value of an
+                    # array over an uninterpreted index sort, whose
+                    # cardinality is unknown: (= (default A) (select A
+                    # epsilon!0)), and read-over-write axioms at it. They hold
+                    # at any index, but the certificate does not declare it:
+                    # clauses over it are replayed, and a refutation that
+                    # uses one is rejected (_require_certified).
+                    terms.constants[name] = z3.Const(name, z3.DeclareSort(_symbol(command[3]), terms.context))
+                    self.fresh_indices.add(name)
                     continue
                 if not declared:
                     raise ProofExportError("the clause log declares a symbol absent from the input: %s"
@@ -2936,10 +2963,12 @@ class _Replay:
         # uses one of the latter, the reconstructor rejects it. So does one
         # with lemmas of the nonlinear solver: the clauses it leaves unused
         # (assumed on nlsat's word, or tied to the assertions by a cnf
-        # lemma) need not have a proof Lean finds.
+        # lemma) need not have a proof Lean finds. So does one whose unused
+        # clauses mention a fresh index of the array solver (fresh_indices),
+        # which the certificate does not declare.
         return self.dag.certificate(self.source, self.fragment, self.assertion_nodes, self.root,
                                     compact=(self.trimmed or terms.uncertified_defaults or bool(self.uncertified)
-                                             or self.nonlinear))
+                                             or bool(self.fresh_indices) or self.nonlinear))
 
 
 def build_certificate(source, fragment, assertions, text, context, timeout=None):
