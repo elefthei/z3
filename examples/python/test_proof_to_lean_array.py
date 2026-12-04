@@ -4336,10 +4336,10 @@ class TestArrayValidation(unittest.TestCase):
         self.assertGreater(hidden, 100)
         self.assertLess(sum(len(lemmas[str(node)]) for node in congruences), 550000)
         # The array lemmas state their read facts, but no gates
-        # (test_array_lemmas_keep_their_ites_folded).
+        # (test_array_lemmas_keep_their_ites_folded, over the resolved
+        # instance: this one may have none, see register_file_instance).
         others = "".join(lemma for node, lemma in lemmas.items() if hints[int(node)] != "euf")
         self.assertNotRegex(others, r"have _g\d+_0 ")
-        self.assertRegex(others, r"have _s\d+ := _store_apply ")
 
     def test_array_lemmas_keep_their_ites_folded(self):
         """array lemmas get no ite gates and no reads through ites, and unfold no ite.
@@ -4353,9 +4353,10 @@ class TestArrayValidation(unittest.TestCase):
         In z3test's QF_AUFLIA dlx-regfile, 50 array lemmas carried about 128
         gates and 37 read facts each and unfolded about 60 ites; the file's
         theory lemmas without its cnf lemma took 208 s and 4.9 GB of Lean,
-        25 s and 2.2 GB folded.
+        25 s and 2.2 GB folded. The resolved instance keeps array lemmas
+        under any branching heuristic (register_file_instance).
         """
-        source = register_file_instance(8)
+        source = register_file_instance(8, resolved=True)
         certificate = _export(source)
         graph = proof_to_lean._validate_graph(source, certificate)
         text = proof_to_lean.reconstruct(source, certificate)
@@ -4828,7 +4829,7 @@ def array_chain_instance(depth=6, use="value"):
     return "\n".join(lines + ["(check-sat)"]) + "\n"
 
 
-def register_file_instance(depth=8):
+def register_file_instance(depth=8, resolved=False):
     """Two copies of a pipeline of depth stages over equal inputs whose outputs are said to differ.
 
     Stage k of copy u (and likewise of copy w) is (ite (p u<k-1>) (f
@@ -4837,12 +4838,25 @@ def register_file_instance(depth=8):
     nested ites, uninterpreted functions, stores). The refutation is mostly
     euf lemmas, each over the literals of one congruence and reaching both
     copies' ite chains below it.
+
+    With resolved, copy w reads its store resolved instead, (ite (= (f
+    w<k-1> k) w<k-1>) k (select A (f w<k-1> k))), so that the copies agree
+    only through the array solver's read-over-write axiom at every stage:
+    one array lemma per stage, over both ite chains. The plain copies are
+    the same terms, and with sat.branching.stale_lowest (upstream's default
+    since 04cb620f2) Z3 refutes them by congruence alone, with no array
+    lemma.
     """
     lines = ["(set-logic QF_AUFLIA)", "(declare-fun f (Int Int) Int)", "(declare-fun p (Int) Bool)",
              "(declare-const A (Array Int Int))"]
     for copy in "uw":
         lines.append("(declare-const %s0 Int)" % copy)
         for stage in range(1, depth + 1):
+            if resolved and copy == "w":
+                lines.append("(define-fun {0}{1} () Int (ite (p {0}{2}) (f {0}{2} (select A {0}{2})) "
+                             "(ite (= (f {0}{2} {1}) {0}{2}) {1} (select A (f {0}{2} {1})))))".format(
+                                 copy, stage, stage - 1))
+                continue
             lines.append("(define-fun {0}{1} () Int (ite (p {0}{2}) (f {0}{2} (select A {0}{2})) "
                          "(select (store A {0}{2} {1}) (f {0}{2} {1}))))".format(copy, stage, stage - 1))
     lines += ["(assert (= u0 w0))", "(assert (not (= u%d w%d)))" % (depth, depth)]
@@ -5018,12 +5032,12 @@ class TestArrayLeanIntegration(unittest.TestCase):
         self.assertGreater(folded, 50)
 
     def test_array_lemmas_over_ite_chains_verify(self):
-        """The array lemmas of register_file_instance(8) verify with their ites folded and no gates.
+        """The array lemmas of register_file_instance(8, resolved=True) verify with their ites folded and no gates.
 
-        See test_array_lemmas_keep_their_ites_folded: all 8 reach the ite
-        chains, and their folded proof is their only one.
+        See test_array_lemmas_keep_their_ites_folded: at least 8 reach the
+        ite chains, and their folded proof is their only one.
         """
-        source = register_file_instance(8)
+        source = register_file_instance(8, resolved=True)
         certificate = _check_in_lean(self, source, "qf_uflia")
         graph = proof_to_lean._validate_graph(source, certificate)
         text = proof_to_lean.reconstruct(source, certificate)

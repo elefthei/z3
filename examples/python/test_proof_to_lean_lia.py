@@ -1510,7 +1510,9 @@ class TestIntegerValidation(unittest.TestCase):
         # eight-digit coefficients of QF_LIA cut_lemma_03_012 are proved by
         # their combination first; its 3- and 4-literal lemmas are left to omega.
         source = (_EXAMPLES / "data" / "QF_LIA_cut_lemma_03_012.smt2").read_text()
-        text = proof_to_lean.reconstruct(source, proof_certificate.export_clause_log_certificate(source))
+        with _branching_before_stale_lowest():
+            certificate = proof_certificate.export_clause_log_certificate(source)
+        text = proof_to_lean.reconstruct(source, certificate)
         self.assertEqual(text.count("have _sum : "), 2)
 
     def test_combinations_are_balanced_sums_proved_by_linear_normalization(self):
@@ -1772,6 +1774,22 @@ class TestIntegerValidation(unittest.TestCase):
                     lemma = proof_to_lean.reconstruct(source, certificate).split(
                         "private theorem th_lemma_%d " % cnf, 1)[1].split("\n\n", 1)[0]
                 self.assertNotIn("Classical.byContradiction", lemma)
+
+
+@contextlib.contextmanager
+def _branching_before_stale_lowest():
+    """Solve with sat.branching.stale_lowest off, the branching before upstream made it the default (04cb620f2).
+
+    The tests that pin the refutation of one documented benchmark, its
+    lemmas and its size, run under it. With the new default, QF_LIA
+    cut_lemma_03_012 is refuted by 130 wide Farkas lemmas instead of two
+    (4.9 MB of Lean, not 0.1 MB), and disjunctive_temporal_instance(1)'s
+    text grows from 492,199 to 506,360 characters. The option only steers the search; the exporter checks the log
+    it writes either way.
+    """
+    with patch.object(proof_clause_log, "_NO_PREPROCESSING",
+                      proof_clause_log._NO_PREPROCESSING + "(set-option :sat.branching.stale_lowest false)\n"):
+        yield
 
 
 @contextlib.contextmanager
@@ -2559,7 +2577,8 @@ class TestIntegerLeanIntegration(unittest.TestCase):
         #   for the one use in the term on the next line.
         # DTP is 23.2 MB now and verifies at 7.45 GB (see the slow test).
         source = disjunctive_temporal_instance(1)
-        certificate = proof_certificate.export_clause_log_certificate(source)
+        with _branching_before_stale_lowest():
+            certificate = proof_certificate.export_clause_log_certificate(source)
         text = self.checked_text(source, certificate)
         self.assertLess(len(text), 505000)  # 518,423 before
         lines = text.split("\n")
@@ -2684,7 +2703,8 @@ class TestIntegerLeanIntegration(unittest.TestCase):
         # 21 bounds in scope, ran for ten minutes on each; the coefficients
         # the reconstructor re-derived prove them in under a second.
         source = (_EXAMPLES / "data" / "QF_LIA_cut_lemma_03_012.smt2").read_text()
-        certificate = proof_certificate.export_clause_log_certificate(source)
+        with _branching_before_stale_lowest():
+            certificate = proof_certificate.export_clause_log_certificate(source)
         graph = proof_to_lean._validate_graph(source, certificate)
         wide = [node for node in _th_lemma_nodes(certificate) if _parameters(certificate, node)[0] == "farkas"
                 and len(graph.clause(graph.conclusion(node))) > 20
