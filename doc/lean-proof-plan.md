@@ -6133,6 +6133,26 @@ the facts stay written out, like the other facts (`fold` in
 `_grind_lemma`). Tests: `test_enumeration_cases_of_applications_are_stated_folded`,
 `test_enumeration_ite_chains_verify` (`test_proof_to_lean_enum.py`).
 
+### Lemmas over odd powers: a bound times squares of powers (2026-12-03)
+
+Round 15's shifted square bounds a cube by a bound on its base; odd powers
+of degree five and more (x^5 = 2, 3, -2; x^7 = 2, -3; x^9 = 2) still
+exported and failed in Lean on the cnf lemma x^n = c, x <= 1 -> False. For
+n = 2 m + 1, r^n - x^n = (r - x) P with P = sum r^(2m-k) x^k = 1/2 sum
+r^(2m-2j-2) (r x^j + x^(j+1))^2 (j < m) + 1/2 r^(2m) + 1/2 x^(2m), a sum
+of squares. `polynomial_refutation` now derives, for facts of degree n >=
+5 and every root r = p / q of a fact over one atom x, the squares (p x^j
++ q x^(j+1))^2 for j < m (`_power_squares`, derivation `("power-square",
+x, j, p, q)`); the products with the fact, and x^(2m) as a product of
+squares, come from the existing rounds, and the LP finds the multipliers.
+Lean proves each square nonnegative by the sign of its base, as for the
+other squares, and the sum by grind as before; nothing new is trusted.
+Tests: `test_proof_to_lean_nla_powers.py` (four fact sets refuted, four
+satisfiable ones not; six odd-power inputs and four regressions verified
+in Lean). m^5 = 2, the uncertified placeholder of the nla and sign-split
+tests since round 15, is certified now; they use (m + 1)^5 = 2 instead,
+a power of a sum, which the squares of an atom's powers do not reach.
+
 ### Lemmas over cubes: a bound times a shifted square (2026-12-03)
 
 Cube inputs (x^3 = 2, 3, 5, 26, -2; x^3 = 8, 27, 64 with x not the root;

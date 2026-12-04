@@ -107,18 +107,20 @@ NLA_INPUTS = {name: (fragment, source + _CHECK) for name, (fragment, source) in 
 # lemmas with a polynomial proof. Both are exported, and Lean rejects both.
 # A square of a sum is no product of two facts of the lemma nor the square
 # of an atom: Z3's rewriter settles the input, in a rewrite Lean does not
-# prove. That no fifth power is 2 needs the integers: the nonlinear
-# solver's own lemma has a refutation, and the clause the log assumes on
-# nlsat's word is over the fifth power, which no product of the search
-# reaches, so it is tied to the assertion by a cnf lemma that has none.
+# prove. That no fifth power of m + 1 is 2 needs the integers: the
+# nonlinear solver's own lemma has a refutation, and the clause the log
+# assumes on nlsat's word is over the fifth power of a sum, which no product
+# of the search reaches (its squares are of an atom's powers plus a
+# constant), so it is tied to the assertion by a cnf lemma that has none.
 # (That no square is 2 or 3 is certified: the clause nlsat assumes is a
 # polynomial lemma with the facts of its hint,
-# test_squares_without_an_integer_root_verify; so is that no cube is 2, by
-# a bound times a square of the atom plus a constant,
-# test_proof_to_lean_nla_cubes.py.)
+# test_squares_without_an_integer_root_verify; so is that no odd power of
+# an atom is 2, by a bound times squares of the atom's powers,
+# test_proof_to_lean_nla_cubes.py and test_proof_to_lean_nla_powers.py.)
 NOT_CERTIFIED = {
     "square_of_a_sum": (_INTS + "(assert (< (+ (* m m) (* 2 m n) (* n n)) 0))\n" + _CHECK, set(), 0),
-    "fifth_power_is_two": (_INTS + "(assert (= (* m m m m m) 2))\n" + _CHECK, {"cnf", "nla"}, 1),
+    "fifth_power_of_a_sum_is_two": (
+        _INTS + "(assert (= (* (+ m 1) (+ m 1) (+ m 1) (+ m 1) (+ m 1)) 2))\n" + _CHECK, {"cnf", "nla"}, 1),
 }
 # Squares no integer has, which every refutation rests on the nonlinear
 # solver for: certified, with no cnf lemma.
@@ -248,8 +250,8 @@ def _not_certified(name):
     source, _, _ = NOT_CERTIFIED[name]
     with warnings.catch_warnings():
         # No other warning than the fallback to the untrimmed log (the
-        # trimmed log of fifth_power_is_two drops the hints of the clauses
-        # nlsat assumes) is expected.
+        # trimmed log of fifth_power_of_a_sum_is_two drops the hints of the
+        # clauses nlsat assumes) is expected.
         warnings.simplefilter("error", RuntimeWarning)
         warnings.filterwarnings("ignore", "replaying the untrimmed log", RuntimeWarning)
         return _export(source)
@@ -271,6 +273,10 @@ def _derived(facts, derivation):
     if derivation[0] == "shifted-square":
         _, atom, a, b = derivation  # (a atom + b)^2
         return False, {(atom, atom): Fraction(a * a), (atom,): Fraction(2 * a * b), (): Fraction(b * b)}
+    if derivation[0] == "power-square":
+        _, atom, power, p, q = derivation  # (p atom^power + q atom^(power + 1))^2
+        base = {(atom,) * power: Fraction(p), (atom,) * (power + 1): Fraction(q)}
+        return False, proof_certificate.multiply_polynomials(base, base)
     (left_equality, left), (right_equality, right) = (_derived(facts, part) for part in derivation[1:])
     # An atom is no fact: it may only multiply an equality.
     assert (left_equality or right_equality) or None not in (left_equality, right_equality), derivation

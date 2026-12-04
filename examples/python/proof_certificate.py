@@ -2015,10 +2015,20 @@ def polynomial_refutation(facts):
     too (_shifted_squares), nonnegative as every square is; a product of
     the fact with it is then found as any product of two derived facts.
 
+    An odd power of degree n = 2 m + 1 >= 5 is bounded the same way by a
+    factor of higher degree: r^n - x^n = (r - x) P with P = sum r^(2m-k)
+    x^k (k = 0 .. 2m), and P = 1/2 sum r^(2m-2j-2) (r x^j + x^(j+1))^2 (j =
+    0 .. m-1) + 1/2 r^(2m) + 1/2 x^(2m), a sum of squares. So, for such a
+    degree, the squares (p x^j + q x^(j+1))^2 of every atom x and root r =
+    p / q of a fact over it (_power_squares) are derived facts too; their
+    products with the fact and x^(2m), a product of squares, are found by
+    the rounds.
+
     Returns the (multiplier, derivation) pairs of the sum. A derivation is
     ("fact", position), ("pinned", position, position), ("square", atom),
     ("shifted-square", atom, a, b) for (a atom + b)^2 with integers a and
-    b, or ("product", derivation, derivation), in which an equality may be
+    b, ("power-square", atom, j, p, q) for (p atom^j + q atom^(j+1))^2, or
+    ("product", derivation, derivation), in which an equality may be
     multiplied by ("atom", atom). Facts of degree one have no polynomial
     refutation that is not a linear one, the business of the linear checks:
     None.
@@ -2030,6 +2040,8 @@ def polynomial_refutation(facts):
     derived = [(("fact", position), equality, polynomial) for position, (equality, polynomial) in enumerate(facts)]
     derived += [(("square", atom), False, {(atom, atom): Fraction(1)}) for atom in atoms]
     derived += [((("shifted-square",) + shift), False, polynomial) for shift, polynomial in _shifted_squares(facts)]
+    derived += [((("power-square",) + shift), False, polynomial)
+                for shift, polynomial in _power_squares(facts, degree)]
     equalities = [(("fact", position), polynomial) for position, (equality, polynomial) in enumerate(facts)
                   if equality]
     for first, (first_equality, first_polynomial) in enumerate(facts):
@@ -2090,6 +2102,40 @@ def _shifted_squares(facts):
         seen.add(shift)
         _, a, b = shift
         squares.append((shift, {(atom, atom): Fraction(a * a), (atom,): Fraction(2 * a * b), (): Fraction(b * b)}))
+    return squares
+
+
+def _single_atom_roots(facts):
+    """(atom, root) for every fact a1 atom + a0 (>=, or =) 0 over one atom with a0 != 0, root = -a0 / a1, once each."""
+    roots = []
+    for _, polynomial in facts:
+        monomials = [monomial for monomial in polynomial if monomial]
+        if len(monomials) != 1 or len(monomials[0]) != 1 or not polynomial.get((), 0):
+            continue
+        root = (monomials[0][0], -Fraction(polynomial[()]) / polynomial[monomials[0]])
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
+def _power_squares(facts, degree):
+    """((atom, j, p, q), polynomial) for the squares (p atom^j + q atom^(j+1))^2 polynomial_refutation derives.
+
+    For a degree of the facts n >= 5 (so m = (n - 1) // 2 >= 2) and every
+    root r = p / q of a fact over one atom (_single_atom_roots), j = 0 ..
+    m - 1: the squares of which, with the constant and atom^(2m), the factor
+    P of r^n - atom^n = (r - atom) P is a nonnegative sum (an odd power of
+    degree up to 2 m + 1).
+    """
+    m = (degree - 1) // 2
+    if m < 2:
+        return []
+    squares = []
+    for atom, root in _single_atom_roots(facts):
+        p, q = root.numerator, root.denominator
+        for j in range(m):
+            base = {(atom,) * j: Fraction(p), (atom,) * (j + 1): Fraction(q)}
+            squares.append(((atom, j, p, q), multiply_polynomials(base, base)))
     return squares
 
 

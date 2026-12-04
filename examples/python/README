@@ -1017,6 +1017,9 @@ equalities its literals deny (strict bounds tightened, products multiplied
 out over the atoms that are none), the square of every atom, the square
 (2 q x + p)^2 of an atom x bounded by a fact x <= r or x >= r with r = p / q
 (r^3 - x^3 = (r - x) ((x + r/2)^2 + 3 r^2 / 4), so a bound bounds a cube),
+for facts of degree n = 2 m + 1 >= 5 the squares (p x^j + q x^(j+1))^2,
+j < m (r^n - x^n = (r - x) P, P = 1/2 sum r^(2m-2j-2) (r x^j +
+x^(j+1))^2 + 1/2 r^(2m) + 1/2 x^(2m), so a bound bounds an odd power),
 an equality times an atom, and products of two of these, as many rounds deep as the
 degree of the literals, sum with nonnegative multipliers (any, for a
 product with an equality) to a negative constant. Z3's nonlinear solver

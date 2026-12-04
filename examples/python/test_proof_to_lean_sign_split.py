@@ -135,10 +135,12 @@ LEGACY_SIGN_INPUTS = ("nonnegative_product", "nonpositive_product", "zero_produc
 
 # Inputs that get a sign split and are not certified by it: Lean rejects them.
 NOT_CERTIFIED = {
-    # 2 is no fifth power: the signs of m and of its powers decide nothing.
-    # (3 is no square and 2 no cube either; those are certified now:
-    # test_proof_to_lean_nla.py, test_proof_to_lean_nla_cubes.py.)
-    "fifth_power_is_two": _INTS + "(assert (= (* m m m m m) 2))\n" + _CHECK,
+    # 2 is no fifth power: the signs of m + 1 and of its powers decide
+    # nothing. (3 is no square and 2 no odd power of an atom either; those
+    # are certified now: test_proof_to_lean_nla.py,
+    # test_proof_to_lean_nla_cubes.py, test_proof_to_lean_nla_powers.py.)
+    "fifth_power_of_a_sum_is_two": _INTS + "(assert (= (* (+ m 1) (+ m 1) (+ m 1) (+ m 1) (+ m 1)) 2))\n"
+                                   + _CHECK,
 }
 
 # Seeds of test_proof_to_lean_nonlinear.random_product_instance whose
