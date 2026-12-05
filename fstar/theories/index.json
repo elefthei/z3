@@ -54,6 +54,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvExtractLowSum",
+    "theory": "bitvector",
+    "name": "ExtractLowSum",
+    "law": "For all widths 1 ≤ k ≤ w and all x, y : BV(w), let low(t) = extract[w,k−1,0](t). Then low(bvadd[w](x,y)) = bvadd[k](low(x),low(y)).",
+    "lemma": "lemma_bv_extract_low_sum",
+    "statement": "For all widths 1 ≤ k ≤ w and all w-bit vectors x and y, the low k bits of their w-bit sum equal the k-bit sum of their low k bits.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvExtractNumeral",
     "theory": "bitvector",
     "name": "ExtractNumeral",
@@ -123,6 +132,15 @@
     "law": "For every prime p and all x, y in F_p, ff.mul[p](y, x) = ff.mul[p](x, y).",
     "lemma": "lemma_ff_mul_commutative",
     "statement": "For every modulus p ≥ 2, including every prime p, and all scoped expressions x and y of sort FF(p), the checker’s finite-field model validates ff.mul[p](y, x) = ff.mul[p](x, y) in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
+    "module": "Z3LawFiniteFieldMulNumerals",
+    "theory": "finitefield",
+    "name": "MulNumerals",
+    "law": "For every modulus p ≥ 2 and all integers a and b with 0 ≤ a,b < p, binary multiplication of FF(p) numerals satisfies ff.mul[p](ff[p,a], ff[p,b]) = ff[p,(a·b) mod p].",
+    "lemma": "lemma_ff_mul_numerals",
+    "statement": "For every modulus p ≥ 2 and integers 0 ≤ a,b < p, the checker’s finite-field model validates ff.mul[p](ff[p,a], ff[p,b]) = ff[p,(a·b) mod p] in every environment.",
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
