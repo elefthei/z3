@@ -27,6 +27,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvConcatEqualsSlices",
+    "theory": "bitvector",
+    "name": "ConcatEqualsSlices",
+    "law": "For positive integers n and w, let W = n·w, let t : BV(W), and let x_0,…,x_(n−1) : BV(w). Then (t = concat(x_(n−1),…,x_0)) iff (for every 0 ≤ j < n, x_j = extract[W,(j+1)·w−1,j·w](t)), with x_0 the least significant word.",
+    "lemma": "lemma_bv_concat_equals_slices",
+    "statement": "For positive n and w, an n·w-bit vector t equals concat(x_(n−1),…,x_0) iff every w-bit word x_j equals the slice of t from bit (j+1)·w−1 down to bit j·w, for 0 ≤ j < n.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvExtractLowAcrossConcat",
     "theory": "bitvector",
     "name": "ExtractLowAcrossConcat",
