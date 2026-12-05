@@ -6302,6 +6302,23 @@ field and sort-indexed array fields rejected). Not covered: array fields
 indexed by an uninterpreted sort (they would need that sort as a Lean type
 of its own, `_index_sorts`, which datatype fields do not support yet).
 
+### Integer rem by a term (2026-12-04)
+
+`(rem x y)` with a divisor that is not a constant was rejected ("integer rem
+is supported only by a nonzero constant"), although Z3 refutes such inputs at
+once and states the term's two axioms, `(>= y 0) => (= (rem x y) (mod x y))`
+and `(< y 0) => (= (rem x y) (- (mod x y)))`, as `arith` lemmas. It is now
+rendered by Z3's definition over the mod by a term,
+`ite (y >= 0) M (0 - M)` with `M = ite (y = 0) (_mod0 x) (x % y)`, never as
+Lean's truncating `Int.tmod` or a bare `%`: its sign follows the divisor, and
+`(rem x 0)` is `(mod x 0)`, unspecified (Z3 states `(= (rem x 0) (mod0 x
+0))`), so z3test `6670.smt2`, `(> (rem i i) 0)`, stays satisfiable. Lemmas get
+the Euclidean facts of the mod underneath, and for such an input the replay
+keeps Z3's clauses over `(rem t 0)` like those over div and mod by zero. A
+zero numeral divisor stays rejected. Tests: `test_proof_to_lean_rem.py` (ten
+inputs verified in Lean; hand-built certificates refuting 6670 and a
+truncating reading fail).
+
 ### Integer div and mod by a term (2026-12-03)
 
 `(div x y)` and `(mod x y)` with a divisor that is not a constant were
@@ -6320,7 +6337,8 @@ axioms from them. For such an input the replay keeps Z3's clauses over a
 division by zero instead of leaving them out, reading its `div0` and `mod0`
 as div and mod (any lemma Z3 states for an arbitrary `div0` holds for this
 one, and Lean proves each). A divisor that is the constant zero and `rem` by
-a term stay rejected; inputs with constant divisors keep the old filter.
+a term stay rejected (`rem` by a term is certified since 2026-12-04, see
+"Integer rem by a term"); inputs with constant divisors keep the old filter.
 Tests: `test_proof_to_lean_division.py` (nl41, nl43, issue-1683, and eight
 constructed inputs verified in Lean; two certificates hand-built from
 satisfiable inputs, `y = 0` with `div x y = 1` and with `mod x y != x`,
