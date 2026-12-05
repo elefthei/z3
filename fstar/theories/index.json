@@ -9,6 +9,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvCombineAdditiveConstants",
+    "theory": "bitvector",
+    "name": "CombineAdditiveConstants",
+    "law": "For every positive width w, x : BV(w), and integers 0 ≤ a,b < 2^w, let bv(n,w) denote the width-w numeral for n. Then bvadd[w](bvadd[w](bv(a,w), x), bv(b,w)) = bvadd[w](bv((a+b) mod 2^w,w), x).",
+    "lemma": "lemma_bv_combine_additive_constants",
+    "statement": "For every positive width w, every w-bit vector x, and integers 0 ≤ a,b < 2^w, (bv(a,w) + x) + bv(b,w) = bv((a+b) mod 2^w,w) + x under w-bit addition.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvConcatAppend",
     "theory": "bitvector",
     "name": "ConcatAppend",
@@ -87,6 +96,15 @@
     "law": "For all positive widths w and k and every x : BV(w), zero_extend[w,k](x) = concat[k,w](bv(0,k), x), where bv(0,k) is the k-bit zero.",
     "lemma": "lemma_bv_zero_extend_as_concat",
     "statement": "For all positive widths w and k and every w-bit vector x, zero-extending x by k bits equals concatenating the k-bit zero as the high operand with x as the low operand.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
+    "module": "Z3LawFiniteFieldAddZeroRight",
+    "theory": "finitefield",
+    "name": "AddZeroRight",
+    "law": "For every modulus p ≥ 2 and every x of sort FF(p), the checker’s finite-field model satisfies ff.add[p](x, ff[p,0]) = x, where ff.add[p] is binary field addition and ff[p,0] is the zero numeral of that sort.",
+    "lemma": "lemma_ff_add_zero_right",
+    "statement": "For every modulus p ≥ 2 and every scoped expression x of sort FF(p), the checker’s finite-field model validates ff.add[p](x, ff[p,0]) = x in every environment.",
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
