@@ -2863,7 +2863,7 @@ class _Replay:
                     continue
                 if (not declared and command[2] == [] and _FRESH_INDEX.match(name)
                         and isinstance(command[3], str) and _symbol(command[3]) in terms.sorts
-                        and _symbol(command[3]) not in terms.enumerations):
+                        and _symbol(command[3]) not in terms.datatype_names):
                     # The array solver's index for the default value of an
                     # array over an uninterpreted index sort, whose
                     # cardinality is unknown: (= (default A) (select A
