@@ -9,6 +9,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvBitTestsDetermineNumeral",
+    "theory": "bitvector",
+    "name": "BitTestsDetermineNumeral",
+    "law": "For every positive width w, x : BV(w), and integer 0 ≤ n < 2^w, if for every index 0 ≤ j < w the Boolean test of bit j of x is true exactly when floor(n / 2^j) mod 2 = 1, then x = bv(n,w). Bit 0 is the least significant bit.",
+    "lemma": "lemma_bv_bit_tests_determine_numeral",
+    "statement": "For every w > 0, x : BV(w), and 0 ≤ n < 2^w, if each bit test of x matches the corresponding binary digit of n, counting from the least significant bit, then x equals the w-bit numeral for n.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvCombineAdditiveConstants",
     "theory": "bitvector",
     "name": "CombineAdditiveConstants",
@@ -105,6 +114,15 @@
     "law": "For every positive width w and all x, y : BV(w), bvsub[w](x,y) = bvadd[w](x, bvmul[w](bv(2^w − 1,w), y)), where bv(2^w − 1,w) is the w-bit all-ones numeral.",
     "lemma": "lemma_bv_sub_as_add_minus_one_mul",
     "statement": "For every positive width w and all w-bit vectors x and y, subtracting y from x equals adding to x the w-bit product of the all-ones numeral and y.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
+    "module": "Z3LawBvUnsignedLtAsNotReverseLe",
+    "theory": "bitvector",
+    "name": "UnsignedLtAsNotReverseLe",
+    "law": "For every positive width w and all x, y : BV(w), bvult[w](x,y) = not(bvule[w](y,x)), where both comparisons use the unsigned values.",
+    "lemma": "lemma_bv_unsigned_lt_as_not_reverse_le",
+    "statement": "For every positive width w and all w-bit vectors x and y, unsigned x < y is equivalent to the negation of unsigned y ≤ x.",
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
