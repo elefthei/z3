@@ -63,6 +63,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvNegateNumeral",
+    "theory": "bitvector",
+    "name": "NegateNumeral",
+    "law": "For every positive width w and every integer n with 0 ≤ n < 2^w, bvneg[w](bv(n,w)) = bv((−n) mod 2^w,w), where bv(n,w) denotes the width-w numeral for n.",
+    "lemma": "lemma_bv_negate_numeral",
+    "statement": "For every positive width w and every integer n with 0 ≤ n < 2^w, negating the w-bit numeral for n yields the w-bit numeral for (−n) mod 2^w.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvSubAsAddMinusOneMul",
     "theory": "bitvector",
     "name": "SubAsAddMinusOneMul",
