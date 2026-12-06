@@ -36,6 +36,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvBitwiseNotConcat",
+    "theory": "bitvector",
+    "name": "BitwiseNotConcat",
+    "law": "For all positive widths m and n, x : BV(m), and y : BV(n), bvnot[m+n](concat(x,y)) = concat(bvnot[m](x),bvnot[n](y)), with x as the high operand.",
+    "lemma": "lemma_bv_bitwise_not_concat",
+    "statement": "For all positive widths m and n, complementing the concatenation of an m-bit high word x and an n-bit low word y equals concatenating their respective m-bit and n-bit complements in the same order.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvBitwiseNotInvolution",
     "theory": "bitvector",
     "name": "BitwiseNotInvolution",
