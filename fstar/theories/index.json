@@ -180,6 +180,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvShiftLeftAsConcatZero",
+    "theory": "bitvector",
+    "name": "ShiftLeftAsConcatZero",
+    "law": "For every positive width w, integer 1 ≤ k < w, and x : BV(w), bvshl[w](x,bv(k,w)) = concat(extract[w−k−1:0](x),bv(0,k)), with the extracted bits as the high operand.",
+    "lemma": "lemma_bv_shift_left_as_concat_zero",
+    "statement": "For every x : BV(w) and 1 ≤ k < w, shifting x left by the w-bit numeral k equals concatenating bits w−k−1 through 0 of x as the high word with k zero bits as the low word.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvSubAsAddMinusOneMul",
     "theory": "bitvector",
     "name": "SubAsAddMinusOneMul",
@@ -258,6 +267,15 @@
     "law": "For every modulus p ≥ 2 and all scoped a,b : FF(p), the checker’s finite-field model validates ff.bitsum[p](a,b) = ff.add[p](a,ff.mul[p](ff[p,2 mod p],b)) in every environment.",
     "lemma": "lemma_ff_binary_bitsum_expansion",
     "statement": "For every modulus p ≥ 2 and all scoped a,b : FF(p), the checker’s finite-field model validates ff.bitsum[p](a,b) = ff.add[p](a,ff.mul[p](ff[p,2 mod p],b)) in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
+    "module": "Z3LawFiniteFieldCancelSummandWithMinusOneProduct",
+    "theory": "finitefield",
+    "name": "CancelSummandWithMinusOneProduct",
+    "law": "For every modulus p ≥ 2 and all scoped a,x : FF(p), the checker’s finite-field model validates ff.add[p](ff.add[p](a,x),ff.mul[p](ff[p,p−1],x)) = a in every environment.",
+    "lemma": "lemma_ff_cancel_summand_with_minus_one_product",
+    "statement": "For every modulus p ≥ 2 and all scoped a,x : FF(p), the checker’s finite-field model validates (a + x) + (p−1)·x = a in every environment.",
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
