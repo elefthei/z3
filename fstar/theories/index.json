@@ -304,5 +304,14 @@
     "lemma": "lemma_ff_neg_as_minus_one_mul",
     "statement": "For every modulus p ≥ 2, including every prime p, and every scoped expression x of sort FF(p), the checker’s model validates ff.neg[p](x) = ff.mul[p](ff[p,p−1], x).",
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
+    "module": "Z3LawFiniteFieldTransposeAdditiveConstant",
+    "theory": "finitefield",
+    "name": "TransposeAdditiveConstant",
+    "law": "For every modulus p ≥ 2, integer 0 ≤ c < p, and scoped u,v : FF(p), the checker’s finite-field model validates (u = ff.add[p](ff[p,c],v)) iff (v = ff.add[p](ff[p,(−c) mod p],u)) in every environment.",
+    "lemma": "lemma_ff_transpose_additive_constant",
+    "statement": "For every modulus p ≥ 2, constant 0 ≤ c < p, and scoped u,v : FF(p), the checker’s model validates u = c + v iff v = ((−c) mod p) + u in every environment, with both sums taken in FF(p).",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   }
 ]
