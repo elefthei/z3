@@ -27,6 +27,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvAndAsNotOrOfNots",
+    "theory": "bitvector",
+    "name": "AndAsNotOrOfNots",
+    "law": "For every positive width w and all x,y : BV(w), bvand[w](x,y) = bvnot[w](bvor[w](bvnot[w](x),bvnot[w](y))) in the checker’s bit-vector model.",
+    "lemma": "lemma_bv_and_as_not_or_of_nots",
+    "statement": "For every positive width w and all w-bit vectors x and y, their bitwise AND equals the bitwise complement of the OR of their complements, with every operation at width w.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvBitTestsDetermineNumeral",
     "theory": "bitvector",
     "name": "BitTestsDetermineNumeral",
