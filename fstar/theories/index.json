@@ -234,6 +234,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldBinaryBitsumExpansion",
+    "theory": "finitefield",
+    "name": "BinaryBitsumExpansion",
+    "law": "For every modulus p ≥ 2 and all scoped a,b : FF(p), the checker’s finite-field model validates ff.bitsum[p](a,b) = ff.add[p](a,ff.mul[p](ff[p,2 mod p],b)) in every environment.",
+    "lemma": "lemma_ff_binary_bitsum_expansion",
+    "statement": "For every modulus p ≥ 2 and all scoped a,b : FF(p), the checker’s finite-field model validates ff.bitsum[p](a,b) = ff.add[p](a,ff.mul[p](ff[p,2 mod p],b)) in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldDoubleAsMulTwo",
     "theory": "finitefield",
     "name": "DoubleAsMulTwo",
