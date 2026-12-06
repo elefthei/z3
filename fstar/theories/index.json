@@ -18,6 +18,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvAddNumeralsModuloWidth",
+    "theory": "bitvector",
+    "name": "AddNumeralsModuloWidth",
+    "law": "For every positive width w and integers 0 ≤ a,b < 2^w, bvadd[w](bv(a,w), bv(b,w)) = bv((a+b) mod 2^w,w), where bv(n,w) denotes the w-bit numeral for n.",
+    "lemma": "lemma_bv_add_numerals_modulo_width",
+    "statement": "For every positive width w and integers 0 ≤ a,b < 2^w, adding the w-bit numerals for a and b yields the w-bit numeral for (a+b) mod 2^w.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvBitTestsDetermineNumeral",
     "theory": "bitvector",
     "name": "BitTestsDetermineNumeral",
