@@ -36,6 +36,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvBitwiseNotInvolution",
+    "theory": "bitvector",
+    "name": "BitwiseNotInvolution",
+    "law": "For every positive width w and every x : BV(w), bvnot[w](bvnot[w](x)) = x under bit-vector semantics.",
+    "lemma": "lemma_bv_bitwise_not_involution",
+    "statement": "For every positive width w and every x : BV.bv w, applying BV.bvnot twice at width w returns x.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvCombineAdditiveConstants",
     "theory": "bitvector",
     "name": "CombineAdditiveConstants",
