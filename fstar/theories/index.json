@@ -54,6 +54,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvConcatNumerals",
+    "theory": "bitvector",
+    "name": "ConcatNumerals",
+    "law": "For positive widths m and n and integers 0 ≤ a < 2^m and 0 ≤ b < 2^n, concat[m,n](bv(a,m), bv(b,n)) = bv(a·2^n + b, m+n), where bv(v,w) is the width-w numeral for v.",
+    "lemma": "lemma_bv_concat_numerals",
+    "statement": "For positive widths m and n and integers 0 ≤ a < 2^m and 0 ≤ b < 2^n, concatenating the m-bit numeral a above the n-bit numeral b yields the (m+n)-bit numeral for a·2^n + b.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvExtractLowAcrossConcat",
     "theory": "bitvector",
     "name": "ExtractLowAcrossConcat",
