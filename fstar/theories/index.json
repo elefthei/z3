@@ -135,6 +135,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvUnsignedLeSmallBound",
+    "theory": "bitvector",
+    "name": "UnsignedLeSmallBound",
+    "law": "For 1 ≤ k < w, x : BV(w), and an integer 0 ≤ c < 2^k, let b = bv(c,w). Then bvule[w](x,b) holds iff extract[w,w−1,k](x) = bv(0,w−k) and bvule[k](extract[w,k−1,0](x), extract[w,k−1,0](b)) holds.",
+    "lemma": "lemma_bv_unsigned_le_small_bound",
+    "statement": "For 1 ≤ k < w, x : BV(w), and b the w-bit numeral for 0 ≤ c < 2^k, unsigned x ≤ b iff the high w−k bits of x are zero and the low k bits of x are unsigned ≤ the low k bits of b.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvUnsignedLtAsNotReverseLe",
     "theory": "bitvector",
     "name": "UnsignedLtAsNotReverseLe",
