@@ -72,6 +72,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvExtractBitwiseNot",
+    "theory": "bitvector",
+    "name": "ExtractBitwiseNot",
+    "law": "For every positive width w, x : BV(w), and indices 0 ≤ lo ≤ hi < w, let d = hi − lo + 1. Then extract[w,hi,lo](bvnot[w](x)) = bvnot[d](extract[w,hi,lo](x)).",
+    "lemma": "lemma_bv_extract_bitwise_not",
+    "statement": "For every positive width w, x : BV(w), and 0 ≤ lo ≤ hi < w, extracting bits hi through lo from bvnot(x) yields the bitwise complement of the same slice of x at width hi − lo + 1.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvExtractLowAcrossConcat",
     "theory": "bitvector",
     "name": "ExtractLowAcrossConcat",
