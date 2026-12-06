@@ -162,6 +162,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvMultiplyNumeralsModuloWidth",
+    "theory": "bitvector",
+    "name": "MultiplyNumeralsModuloWidth",
+    "law": "For every positive width w and integers 0 ≤ a,b < 2^w, bvmul[w](bv(a,w),bv(b,w)) = bv((a·b) mod 2^w,w) in the checker’s bit-vector model.",
+    "lemma": "lemma_bv_multiply_numerals_modulo_width",
+    "statement": "For every positive width w and integers 0 ≤ a,b < 2^w, multiplying their w-bit numerals yields the w-bit numeral for (a·b) mod 2^w.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvNegateNumeral",
     "theory": "bitvector",
     "name": "NegateNumeral",
