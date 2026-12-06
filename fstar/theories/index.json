@@ -1,5 +1,14 @@
 [
   {
+    "module": "Z3LawArrayReadAfterWriteDifferentIndex",
+    "theory": "array",
+    "name": "ReadAfterWriteDifferentIndex",
+    "law": "For all supported sorts I and E, arrays A : Array(I,E), indices i,j : I, and values v : E, the array model satisfies i ≠ j ⇒ select(A,j) = select(store(A,i,v),j). The guard compares index values, not their syntax.",
+    "lemma": "lemma_array_read_after_write_different_index",
+    "statement": "For every supported index and element sort pair and every environment, if i and j evaluate to different values, then select(A,j) = select(store(A,i,v),j).",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawArrayReadAfterWriteSameIndex",
     "theory": "array",
     "name": "ReadAfterWriteSameIndex",
@@ -159,6 +168,15 @@
     "law": "For every modulus p ≥ 2 and all integers a and b with 0 ≤ a,b < p, binary multiplication of FF(p) numerals satisfies ff.mul[p](ff[p,a], ff[p,b]) = ff[p,(a·b) mod p].",
     "lemma": "lemma_ff_mul_numerals",
     "statement": "For every modulus p ≥ 2 and integers 0 ≤ a,b < p, the checker’s finite-field model validates ff.mul[p](ff[p,a], ff[p,b]) = ff[p,(a·b) mod p] in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
+    "module": "Z3LawFiniteFieldMulOneRight",
+    "theory": "finitefield",
+    "name": "MulOneRight",
+    "law": "For every modulus p ≥ 2 and every scoped expression x of sort FF(p), the checker’s finite-field model satisfies ff.mul[p](x, ff[p,1]) = x, where ff.mul[p] is binary multiplication and ff[p,1] is the numeral one of the same sort.",
+    "lemma": "lemma_ff_mul_one_right",
+    "statement": "For every modulus p ≥ 2 and every scoped expression x of sort FF(p), the checker’s finite-field model validates ff.mul[p](x, ff[p,1]) = x in every environment.",
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
