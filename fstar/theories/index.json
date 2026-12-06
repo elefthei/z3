@@ -288,6 +288,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldIncrementScalarCoefficient",
+    "theory": "finitefield",
+    "name": "IncrementScalarCoefficient",
+    "law": "For every modulus p ≥ 2, integer 0 ≤ c < p, and scoped x : FF(p), the checker’s finite-field model validates ff.add[p](ff.mul[p](ff[p,c],x),x) = ff.mul[p](ff[p,(c+1) mod p],x) in every environment.",
+    "lemma": "lemma_ff_increment_scalar_coefficient",
+    "statement": "For every modulus p ≥ 2, integer 0 ≤ c < p, and scoped x : FF(p), the checker’s finite-field model validates c·x + x = ((c+1) mod p)·x in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldMulCommutative",
     "theory": "finitefield",
     "name": "MulCommutative",
