@@ -117,6 +117,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvScaleZeroPrefixedWord",
+    "theory": "bitvector",
+    "name": "ScaleZeroPrefixedWord",
+    "law": "For positive widths w and k, let W = k+w. For every x : BV(w) and integer 0 ≤ c < 2^W, bvmul[W](bv(c,W), concat[k,w](bv(0,k),x)) = bv((c·unsigned(x)) mod 2^W,W), where bv(n,W) denotes the W-bit numeral for n.",
+    "lemma": "lemma_bv_scale_zero_prefixed_word",
+    "statement": "For positive w and k, let W = k+w. For every x : BV(w) and 0 ≤ c < 2^W, multiplying the W-bit numeral c by x prefixed with k zero bits yields the W-bit numeral for (c·unsigned(x)) mod 2^W.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvSubAsAddMinusOneMul",
     "theory": "bitvector",
     "name": "SubAsAddMinusOneMul",
