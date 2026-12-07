@@ -126,6 +126,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvDisjointAddAsOr",
+    "theory": "bitvector",
+    "name": "DisjointAddAsOr",
+    "law": "For every positive width w and all x,y : BV(w), if bvand(x,y) is the w-bit zero, then bvadd(x,y) = bvor(x,y), with addition modulo 2^w.",
+    "lemma": "lemma_bv_disjoint_add_as_or",
+    "statement": "For every positive width w, if two w-bit vectors have bitwise AND equal to zero, their sum modulo 2^w equals their bitwise OR.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvExtractBitwiseNot",
     "theory": "bitvector",
     "name": "ExtractBitwiseNot",
