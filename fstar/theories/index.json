@@ -477,6 +477,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldSolveScaledOffsetEquality",
+    "theory": "finitefield",
+    "name": "SolveScaledOffsetEquality",
+    "law": "For every modulus p ≥ 2, residues 0 ≤ a,b,c,r < p with r·(c−a) ≡ 1 mod p, and scoped x : FF(p), the checker’s model validates in every environment: ff.mul[p](ff[p,a],ff.add[p](ff[p,b],x)) = ff.mul[p](ff[p,c],x) iff x = ff[p,(r·a·b) mod p].",
+    "lemma": "lemma_ff_solve_scaled_offset_equality",
+    "statement": "For p ≥ 2 and residues a,b,c,r with r·(c−a) ≡ 1 mod p, the checker’s FF(p) model validates a·(b+x) = c·x iff x = (r·a·b mod p) for every scoped x in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldSquareOfProductAsFourFactors",
     "theory": "finitefield",
     "name": "SquareOfProductAsFourFactors",
