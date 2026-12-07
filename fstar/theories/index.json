@@ -135,6 +135,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvExtractHighAcrossConcat",
+    "theory": "bitvector",
+    "name": "ExtractHighAcrossConcat",
+    "law": "For positive widths m,n, an integer 0 < k < n, and words x : BV(m), y : BV(n), extract[m+n−1:k](concat(x,y)) = concat(x,extract[n−1:k](y)), with x as the high operand.",
+    "lemma": "lemma_bv_extract_high_across_concat",
+    "statement": "For positive widths m,n, 0 < k < n, x : BV(m), and y : BV(n), extract[m+n−1:k](concat(x,y)) equals concat(x,extract[n−1:k](y)), preserving x as the high word.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvExtractLowAcrossConcat",
     "theory": "bitvector",
     "name": "ExtractLowAcrossConcat",
