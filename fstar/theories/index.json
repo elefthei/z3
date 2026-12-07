@@ -225,6 +225,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvOffsetConcatEqualsSlices",
+    "theory": "bitvector",
+    "name": "OffsetConcatEqualsSlices",
+    "law": "For positive widths m,n, let w=m+n. For h:BV(m), l:BV(n) and c,d:BV(w), let r=d−c modulo 2^w as a w-bit word. Then bvadd(c,concat(h,l)) = d iff l = extract[n−1:0](r) and h = extract[w−1:n](r).",
+    "lemma": "lemma_bv_offset_concat_equals_slices",
+    "statement": "For positive widths m,n and w=m+n, c+concat(h,l)=d modulo 2^w iff l equals bits n−1 through 0 and h equals bits w−1 through n of the w-bit difference d−c.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvOrHighOnesMask",
     "theory": "bitvector",
     "name": "OrHighOnesMask",
