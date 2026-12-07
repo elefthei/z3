@@ -153,6 +153,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvExtractHighOperandOfConcat",
+    "theory": "bitvector",
+    "name": "ExtractHighOperandOfConcat",
+    "law": "For all positive widths m,n and all h : BV(m), l : BV(n), extract[m+n−1:n](concat(h,l)) = h.",
+    "lemma": "lemma_bv_extract_high_operand_of_concat",
+    "statement": "For all positive widths m,n and bitvectors h : BV(m), l : BV(n), extracting bits m+n−1 through n from concat(h,l) returns h.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvExtractLowAcrossConcat",
     "theory": "bitvector",
     "name": "ExtractLowAcrossConcat",
