@@ -513,6 +513,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldSolveZeroSumWithBitsum",
+    "theory": "finitefield",
+    "name": "SolveZeroSumWithBitsum",
+    "law": "For every modulus p ≥ 2 and all scoped x,y : FF(p), the checker’s model validates in every environment: ff.add[p](x,ff.bitsum[p](y,x)) = ff[p,0] iff y = ff.mul[p](ff[p,(−3) mod p],x).",
+    "lemma": "lemma_ff_solve_zero_sum_with_bitsum",
+    "statement": "For every modulus p ≥ 2 and all scoped x,y : FF(p), the checker’s model validates x + ff.bitsum[p](y,x) = 0 iff y = ((−3) mod p)·x in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldSquareOfProductAsFourFactors",
     "theory": "finitefield",
     "name": "SquareOfProductAsFourFactors",
