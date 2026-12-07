@@ -207,6 +207,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvOrHighOnesMask",
+    "theory": "bitvector",
+    "name": "OrHighOnesMask",
+    "law": "For every positive width w, integer 1 ≤ k < w, and x : BV(w), bvor[w](x,bv(2^w − 2^k,w)) = concat(bv(2^(w−k) − 1,w−k),extract[k−1:0](x)). The mask sets the high w−k bits and preserves the low k bits.",
+    "lemma": "lemma_bv_or_high_ones_mask",
+    "statement": "For every positive width w, 1 ≤ k < w, and w-bit vector x, OR with the w-bit mask 2^w − 2^k yields the concatenation of w−k high ones and the low k bits of x.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvScaleZeroPrefixedWord",
     "theory": "bitvector",
     "name": "ScaleZeroPrefixedWord",
