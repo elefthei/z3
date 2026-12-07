@@ -432,6 +432,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldSquareOfProductAsFourFactors",
+    "theory": "finitefield",
+    "name": "SquareOfProductAsFourFactors",
+    "law": "For every modulus p ≥ 2 and all scoped a,b : FF(p), the checker’s finite-field model validates ff.mul[p](ff.mul[p](a,b),ff.mul[p](a,b)) = ff.mul[p](a,a,b,b) in every environment, with binary multiplication on the left and quaternary multiplication on the right.",
+    "lemma": "lemma_ff_square_of_product_as_four_factors",
+    "statement": "For every modulus p ≥ 2 and all scoped a,b : FF(p), squaring the binary product ff.mul[p](a,b) gives the same value as the quaternary product ff.mul[p](a,a,b,b) in every environment of the checker’s finite-field model.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldTransposeAdditiveConstant",
     "theory": "finitefield",
     "name": "TransposeAdditiveConstant",
