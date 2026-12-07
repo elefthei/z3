@@ -252,6 +252,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvTernaryAddAsRightNestedSum",
+    "theory": "bitvector",
+    "name": "TernaryAddAsRightNestedSum",
+    "law": "For every positive width w and all a,x,y : BV(w), the checker’s ternary bvadd[w](a,x,y) equals the nested binary sum bvadd[w](a,bvadd[w](x,y)), with all additions modulo 2^w.",
+    "lemma": "lemma_bv_ternary_add_as_right_nested_sum",
+    "statement": "For every positive width w and all w-bit vectors a, x and y, the checker’s ternary addition of [a; x; y] equals the right-nested binary sum a + (x + y), with addition modulo 2^w.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvUnsignedLeNumerals",
     "theory": "bitvector",
     "name": "UnsignedLeNumerals",
