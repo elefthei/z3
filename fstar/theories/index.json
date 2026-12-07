@@ -72,6 +72,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvBitwiseNotNumeral",
+    "theory": "bitvector",
+    "name": "BitwiseNotNumeral",
+    "law": "For every positive width w and integer 0 ≤ n < 2^w, bvnot[w](bv(n,w)) = bv(2^w − 1 − n,w) in the checker’s bit-vector model.",
+    "lemma": "lemma_bv_bitwise_not_numeral",
+    "statement": "For every positive width w and integer 0 ≤ n < 2^w, the bitwise complement of the w-bit numeral for n is the w-bit numeral for 2^w − 1 − n.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvCombineAdditiveConstants",
     "theory": "bitvector",
     "name": "CombineAdditiveConstants",
