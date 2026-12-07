@@ -450,6 +450,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldSquareRootsOfOne",
+    "theory": "finitefield",
+    "name": "SquareRootsOfOne",
+    "law": "For every prime modulus p and scoped y : FF(p), the checker’s finite-field model validates in every environment: if ff.mul[p](y,y) = ff[p,1], then y = ff[p,1] or y = ff[p,p−1].",
+    "lemma": "lemma_ff_square_roots_of_one",
+    "statement": "For every prime modulus p and every scoped y : FF(p), the checker’s finite-field model validates in every environment that if y·y = 1, then y = 1 or y = p−1.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldTransposeAdditiveConstant",
     "theory": "finitefield",
     "name": "TransposeAdditiveConstant",
