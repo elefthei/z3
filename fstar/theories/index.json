@@ -495,6 +495,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldSolveUnitTimesUnknown",
+    "theory": "finitefield",
+    "name": "SolveUnitTimesUnknown",
+    "law": "For every modulus p ≥ 2, residues 0 ≤ a,b,r < p with r·a ≡ 1 mod p, and scoped x : FF(p), the checker’s model validates in every environment: ff[p,b] = ff.mul[p](ff[p,a],x) iff x = ff[p,(r·b) mod p].",
+    "lemma": "lemma_ff_solve_unit_times_unknown",
+    "statement": "For p ≥ 2 and residues a,b,r with r·a ≡ 1 mod p, the checker’s FF(p) model validates b = a·x iff x = (r·b mod p) for every scoped x in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldSquareOfProductAsFourFactors",
     "theory": "finitefield",
     "name": "SquareOfProductAsFourFactors",
