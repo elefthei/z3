@@ -324,6 +324,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldCancelMiddleSummandInEquality",
+    "theory": "finitefield",
+    "name": "CancelMiddleSummandInEquality",
+    "law": "For every modulus p ≥ 2, integer 0 ≤ k < p, and scoped x,y : FF(p), the checker’s finite-field model validates (ff.add[p](ff[p,k],x,y) = x) iff (y = ff[p,(−k) mod p]) in every environment, where ff.add[p] is ternary.",
+    "lemma": "lemma_ff_cancel_middle_summand_in_equality",
+    "statement": "For every modulus p ≥ 2, integer 0 ≤ k < p, and scoped x,y : FF(p), the checker’s model validates ff.add[p](ff[p,k],x,y) = x iff y = ff[p,(−k) mod p] in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldCancelSummandWithMinusOneProduct",
     "theory": "finitefield",
     "name": "CancelSummandWithMinusOneProduct",
