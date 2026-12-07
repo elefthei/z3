@@ -252,6 +252,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvUnsignedLeNumerals",
+    "theory": "bitvector",
+    "name": "UnsignedLeNumerals",
+    "law": "For every positive width w and integers 0 ≤ a,b < 2^w, bvule[w](bv(a,w),bv(b,w)) is true in the checker’s bit-vector model if and only if a ≤ b as integers.",
+    "lemma": "lemma_bv_unsigned_le_numerals",
+    "statement": "For every positive width w and integers 0 ≤ a,b < 2^w, unsigned comparison of their w-bit numerals returns true if and only if a ≤ b as integers.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvUnsignedLeSmallBound",
     "theory": "bitvector",
     "name": "UnsignedLeSmallBound",
