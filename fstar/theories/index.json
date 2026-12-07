@@ -243,6 +243,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvOrAsConcatOfNonoverlappingSlices",
+    "theory": "bitvector",
+    "name": "OrAsConcatOfNonoverlappingSlices",
+    "law": "For positive widths m,n, let w=m+n. For all x,y : BV(w), if extract[w−1:n](x) is the m-bit zero and extract[n−1:0](y) is the n-bit zero, then bvor(x,y) = concat(extract[w−1:n](y), extract[n−1:0](x)).",
+    "lemma": "lemma_bv_or_as_concat_of_nonoverlapping_slices",
+    "statement": "For positive m,n and (m+n)-bit words x,y, if the high m bits of x and the low n bits of y are zero, then x OR y equals the concatenation of the high m bits of y and the low n bits of x.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvOrHighOnesMask",
     "theory": "bitvector",
     "name": "OrHighOnesMask",
