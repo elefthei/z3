@@ -378,6 +378,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldCancelUnitFromTernaryProduct",
+    "theory": "finitefield",
+    "name": "CancelUnitFromTernaryProduct",
+    "law": "For every modulus p ≥ 2, integers 0 ≤ a,b,r < p with r·a ≡ 1 mod p, and scoped u,v : FF(p), the checker’s finite-field model validates in every environment: ff[p,b] = ff.mul[p](ff[p,a],u,v) iff ff.mul[p](u,v) = ff[p,(r·b) mod p].",
+    "lemma": "lemma_ff_cancel_unit_from_ternary_product",
+    "statement": "For p ≥ 2 and residues a,b,r with r·a ≡ 1 mod p, the checker’s FF(p) model validates b = ff.mul[p](a,u,v) iff ff.mul[p](u,v) = (r·b mod p) for all scoped u,v in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldDoubleAsMulTwo",
     "theory": "finitefield",
     "name": "DoubleAsMulTwo",
