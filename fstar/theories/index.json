@@ -378,6 +378,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldSolveAffineFixedPoint",
+    "theory": "finitefield",
+    "name": "SolveAffineFixedPoint",
+    "law": "For every modulus p ≥ 2, integers 0 ≤ a,b,r < p with r·(1−a) ≡ 1 (mod p), and scoped x : FF(p), the checker’s model validates ff.add[p](ff[p,b],ff.mul[p](ff[p,a],x)) = x iff x = ff[p,(r·b) mod p] in every environment.",
+    "lemma": "lemma_ff_solve_affine_fixed_point",
+    "statement": "For every p ≥ 2, integers 0 ≤ a,b,r < p with r·(1−a) ≡ 1 mod p, and scoped x : FF(p), the checker’s model validates b + a·x = x iff x = (r·b mod p) in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldTransposeAdditiveConstant",
     "theory": "finitefield",
     "name": "TransposeAdditiveConstant",
