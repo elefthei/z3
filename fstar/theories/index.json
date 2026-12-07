@@ -297,6 +297,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvUnsignedLeZeroIffZero",
+    "theory": "bitvector",
+    "name": "UnsignedLeZeroIffZero",
+    "law": "For every positive width w and every x : BV(w), bvule[w](x, bv(0,w)) holds if and only if x = bv(0,w).",
+    "lemma": "lemma_bv_unsigned_le_zero_iff_zero",
+    "statement": "For every positive width w and every w-bit vector x, x is unsigned less than or equal to the w-bit zero if and only if x equals that zero.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvUnsignedLtAsNotReverseLe",
     "theory": "bitvector",
     "name": "UnsignedLtAsNotReverseLe",
