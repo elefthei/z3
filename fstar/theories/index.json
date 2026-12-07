@@ -333,6 +333,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawFiniteFieldFlattenRightNestedProduct",
+    "theory": "finitefield",
+    "name": "FlattenRightNestedProduct",
+    "law": "For every modulus p ≥ 2 and all scoped a,b,c : FF(p), the checker’s finite-field model validates ff.mul[p](a,ff.mul[p](b,c)) = ff.mul[p](a,b,c) in every environment, using binary multiplication on the left and ternary multiplication on the right.",
+    "lemma": "lemma_ff_flatten_right_nested_product",
+    "statement": "For every modulus p ≥ 2 and all scoped a,b,c : FF(p), the checker’s finite-field model validates that the nested binary product ff.mul[p](a,ff.mul[p](b,c)) equals the ternary product ff.mul[p](a,b,c) in every environment.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawFiniteFieldIncrementScalarCoefficient",
     "theory": "finitefield",
     "name": "IncrementScalarCoefficient",
