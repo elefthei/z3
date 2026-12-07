@@ -18,6 +18,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvAddCommutative",
+    "theory": "bitvector",
+    "name": "AddCommutative",
+    "law": "For every positive width w and all x,y : BV(w), bvadd[w](x,y) = bvadd[w](y,x) in the checker’s bit-vector model, with both sums computed modulo 2^w.",
+    "lemma": "lemma_bv_add_commutative",
+    "statement": "For every positive width w and all w-bit vectors x and y, adding x to y modulo 2^w gives the same bit vector as adding y to x.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvAddNumeralsModuloWidth",
     "theory": "bitvector",
     "name": "AddNumeralsModuloWidth",
