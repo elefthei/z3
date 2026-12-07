@@ -81,6 +81,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvCancelSummandWithAllOnesProduct",
+    "theory": "bitvector",
+    "name": "CancelSummandWithAllOnesProduct",
+    "law": "For every positive width w and all x,a : BV(w), bvadd[w](x,bvadd[w](a,bvmul[w](bv(2^w−1,w),x))) = a in the checker’s bit-vector model.",
+    "lemma": "lemma_bv_cancel_summand_with_all_ones_product",
+    "statement": "For every positive width w and all w-bit vectors x and a, x + (a + (2^w − 1)·x) = a, with addition and multiplication modulo 2^w.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvCombineAdditiveConstants",
     "theory": "bitvector",
     "name": "CombineAdditiveConstants",
