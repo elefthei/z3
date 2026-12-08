@@ -81,6 +81,15 @@
     "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
   },
   {
+    "module": "Z3LawBvCancelInverseMultipliers",
+    "theory": "bitvector",
+    "name": "CancelInverseMultipliers",
+    "law": "For every positive width w, integers 0 ≤ a,b < 2^w with a·b ≡ 1 modulo 2^w, and every x : BV(w), bvmul[w](bv(a,w), bvmul[w](bv(b,w),x)) = x.",
+    "lemma": "lemma_bv_cancel_inverse_multipliers",
+    "statement": "For every positive width w and integers 0 ≤ a,b < 2^w with a·b ≡ 1 modulo 2^w, multiplying any w-bit vector x first by b and then by a at width w returns x.",
+    "base": "6573c5aaa5e93100ad501039453cc78a3852644d"
+  },
+  {
     "module": "Z3LawBvCancelSummandWithAllOnesProduct",
     "theory": "bitvector",
     "name": "CancelSummandWithAllOnesProduct",
